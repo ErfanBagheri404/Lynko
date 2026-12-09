@@ -1402,7 +1402,7 @@ async fn download_once(
     url: &str,
     part: &std::path::Path,
     emit: &(dyn Fn(u64, u64) + Send + Sync),
-) -> Result<(), String> {
+) -> Result<u64, String> {
     use std::io::Write;
     let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
     let mut req = client.get(url);
@@ -1418,7 +1418,7 @@ async fn download_once(
             let complete = content_range_total(&resp).is_some_and(|total| total == have);
             if complete {
                 emit(have, have);
-                return Ok(());
+                return Ok(have);
             }
             // Stale .part longer than the asset: drop it and start over.
             std::fs::remove_file(part).ok();
@@ -1473,7 +1473,7 @@ async fn download_once(
     if total > base && got < total {
         return Err(format!("Download stopped at {got} of {total} bytes"));
     }
-    Ok(())
+    Ok(total.max(got))
 }
 
 /// GitHub's release CDN drops long asset streams mid-body; reqwest surfaces
@@ -1485,11 +1485,11 @@ async fn download_to(
     url: &str,
     part: &std::path::Path,
     emit: &(dyn Fn(u64, u64) + Send + Sync),
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut last = String::new();
     for attempt in 1..=3u32 {
         match download_once(client, url, part, emit).await {
-            Ok(()) => return Ok(()),
+            Ok(total) => return Ok(total),
             Err(e) => last = e,
         }
         if attempt < 3 {
@@ -1503,7 +1503,7 @@ async fn download_to(
         let have = meta.len();
         if have > 0 && is_complete(client, url, have).await {
             emit(have, have);
-            return Ok(());
+            return Ok(have);
         }
     }
     // Never leave a half-written installer behind to be opened by accident.
@@ -1562,7 +1562,11 @@ async fn download_update(app: tauri::AppHandle, url: String) -> Result<String, S
     let emit = |got: u64, total: u64| {
         let _ = app.emit("update_progress", serde_json::json!({ "downloaded": got, "total": total }));
     };
-    download_to(&client, &url, &part, &emit).await?;
+    let total = download_to(&client, &url, &part, &emit).await?;
+    let have = std::fs::metadata(&part).map_err(|e| e.to_string())?.len();
+    if have != total {
+        return Err(format!("Downloaded {have} of {total} bytes"));
+    }
     let path = dir.join(name);
     std::fs::remove_file(&path).ok();
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
