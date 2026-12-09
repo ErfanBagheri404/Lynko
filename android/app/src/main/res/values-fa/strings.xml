@@ -67,6 +67,7 @@
     <string name="update_allow_sources">برای نصب برنامه از این منبع، لینکو به اجازه نیاز دارد. آن را روشن کنید و دوباره دانلود را بزنید.</string>
     <string name="update_open_settings">تنظیمات</string>
     <string name="update_install_failed">دانلود ناموفق بود</string>
-    <string name="update_verify_failed">این نسخه از لینکو با امضای دیگری (مثلاً بیلد دیباگ محلی) نصب شده است و به‌روزرسانی درجا ممکن نیست. یک‌بار لینکو را حذف کنید و سپس این نسخه را دوباره نصب کنید.</string>
+    <string name="update_verify_failed">فایل به‌روزرسانی خراب است یا بستهٔ لینکو نیست. لطفاً دوباره دانلود کنید.</string>
+    <string name="update_signer_mismatch">این نسخه از لینکو با امضای دیگری (مثلاً بیلد دیباگ محلی) نصب شده است و به‌روزرسانی درجا ممکن نیست. یک‌بار لینکو را حذف کنید و سپس این نسخه را دوباره نصب کنید.</string>
     <string name="update_download_too_large">حجم بهروزرسانی بیش از حدی است که لینکو میتواند با ایمنی دانلود کند.</string>
 </resources>

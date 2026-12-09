@@ -69,6 +69,7 @@
     <string name="update_allow_sources">Lynko 需要允许从此来源安装应用。开启后再点下载。</string>
     <string name="update_open_settings">打开设置</string>
     <string name="update_install_failed">下载失败</string>
-    <string name="update_verify_failed">当前安装的 Lynko 由其他密钥签名（例如本地调试版本），无法就地更新。请先卸载 Lynko，然后重新安装此版本。</string>
+    <string name="update_verify_failed">更新文件已损坏或不是 Lynko 安装包，请重新下载。</string>
+    <string name="update_signer_mismatch">当前安装的 Lynko 由其他密钥签名（例如本地调试版本），无法就地更新。请先卸载 Lynko，然后重新安装此版本。</string>
     <string name="update_download_too_large">更新包过大，Lynko 无法安全下载。</string>
 </resources>

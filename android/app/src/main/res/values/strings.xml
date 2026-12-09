@@ -67,6 +67,7 @@
     <string name="update_allow_sources">Lynko needs permission to install apps from this source. Turn it on, then tap Download again.</string>
     <string name="update_open_settings">Open settings</string>
     <string name="update_install_failed">Download failed</string>
-    <string name="update_verify_failed">This copy of Lynko was installed from a build signed with a different key (for example a local debug build), so it cannot be updated in place. Uninstall Lynko once, then install this release again.</string>
+    <string name="update_verify_failed">The update download is damaged or is not a Lynko package. Try downloading it again.</string>
+    <string name="update_signer_mismatch">This copy of Lynko was installed from a build signed with a different key (for example a local debug build), so it cannot be updated in place. Uninstall Lynko once, then install this release again.</string>
     <string name="update_download_too_large">The update is larger than Lynko can download safely.</string>
 </resources>

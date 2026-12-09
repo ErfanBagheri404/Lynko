@@ -241,15 +241,17 @@ object Update {
     /** Reject anything that is not this app, signed by the key already installed. */
     @Suppress("DEPRECATION")
     private fun verify(activity: Activity, apk: File) {
-        val bad = activity.getString(R.string.update_verify_failed)
+        val damaged = activity.getString(R.string.update_verify_failed)
+        val mismatch = activity.getString(R.string.update_signer_mismatch)
         val pm = activity.packageManager
         val flag = if (Build.VERSION.SDK_INT >= 28)
             PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val archive = pm.getPackageArchiveInfo(apk.absolutePath, flag) ?: throw java.io.IOException(bad)
-        if (archive.packageName != activity.packageName) throw java.io.IOException(bad)
+        val archive = pm.getPackageArchiveInfo(apk.absolutePath, flag) ?: throw java.io.IOException(damaged)
+        if (archive.packageName != activity.packageName) throw java.io.IOException(damaged)
         val installed = pm.getPackageInfo(activity.packageName, flag)
         val expected = certs(installed)
-        if (expected.isEmpty() || certs(archive) != expected) throw java.io.IOException(bad)
+        if (expected.isEmpty()) throw java.io.IOException(damaged)
+        if (certs(archive) != expected) throw java.io.IOException(mismatch)
     }
 
     @Suppress("DEPRECATION")
