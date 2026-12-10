@@ -1377,6 +1377,220 @@ fn open_external(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// `Content-Range: bytes <start>-<end>/<total>` → `(start, end, total)`.
+fn content_range(resp: &reqwest::Response) -> Option<(u64, u64, u64)> {
+    let value = resp.headers().get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?;
+    let (range, total) = value.trim().strip_prefix("bytes")?.trim().split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((
+        start.trim().parse().ok()?,
+        end.trim().parse().ok()?,
+        total.trim().parse().ok()?,
+    ))
+}
+
+/// The asset length alone, from either `bytes 0-99/100` or `bytes */100`.
+fn content_range_total(resp: &reqwest::Response) -> Option<u64> {
+    let value = resp.headers().get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?;
+    value.rsplit('/').next()?.trim().parse().ok()
+}
+
+/// A fresh `.part` per download: two processes updating at once must never
+/// share a file, and bytes left by an earlier asset can never be resumed.
+fn unique_part(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!("{name}.{}.{nonce}.part", std::process::id()))
+}
+
+/// The asset representation, so a resume can prove the bytes on disk and the
+/// bytes the server is about to send belong to the same release.
+fn asset_validator(resp: &reqwest::Response) -> Option<String> {
+    ["etag", "last-modified"].iter().find_map(|h| {
+        resp.headers()
+            .get(*h)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    })
+}
+
+/// One pass over [download_to]'s URL: resume from whatever bytes this call
+/// already wrote, or start over from zero. Streams into `part`; never renames.
+async fn download_once(
+    client: &reqwest::Client,
+    url: &str,
+    part: &std::path::Path,
+    validator: &mut Option<String>,
+    emit: &(dyn Fn(u64, u64) + Send + Sync),
+) -> Result<u64, String> {
+    use std::io::Write;
+    let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    let mut req = client.get(url);
+    if have > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        if let Some(v) = validator.as_deref() {
+            req = req.header(reqwest::header::IF_RANGE, v);
+        }
+    }
+    let resp = req.send().await.map_err(|e| format!("Network error: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        // "bytes */N" means the asset ended exactly where our .part does: the
+        // body did arrive, only the connection closing looked like an error.
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
+            let complete = content_range_total(&resp).is_some_and(|total| total == have);
+            let same = match asset_validator(&resp) {
+                Some(now) => validator.as_deref() == Some(now.as_str()),
+                None => true,
+            };
+            if complete && same {
+                emit(have, have);
+                return Ok(have);
+            }
+            std::fs::remove_file(part).map_err(|e| e.to_string())?;
+            *validator = None;
+            return Err("stale download".into());
+        }
+        return Err(format!("Download failed: HTTP {status}"));
+    }
+    let asset = asset_validator(&resp);
+    let (base, total) = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        // Only a resume we asked for may answer 206.
+        if have == 0 {
+            return Err("Unexpected partial response".into());
+        }
+        // A 206 carries the asset length in Content-Range; its Content-Length
+        // only covers this response, which may be a subset of what we asked
+        // for (RFC 9110 §15.3.7). Appending a range that starts anywhere other
+        // than `have` would splice unrelated bytes into the installer.
+        let (start, _, total) = content_range(&resp)
+            .ok_or_else(|| "Range response without Content-Range".to_string())?;
+        if start != have || asset != *validator {
+            // The asset or the offset changed under us; drop the prefix and
+            // let the next pass start from zero.
+            std::fs::remove_file(part).map_err(|e| e.to_string())?;
+            *validator = None;
+            return Err(format!("Range started at {start}, expected {have}"));
+        }
+        emit(have, total);
+        (have, total)
+    } else {
+        // A plain 200 must announce the full asset length; guessing it from
+        // whatever arrives would accept a truncated installer.
+        if have > 0 {
+            std::fs::remove_file(part).map_err(|e| e.to_string())?;
+        }
+        *validator = asset;
+        let total = resp
+            .content_length()
+            .filter(|len| *len > 0)
+            .ok_or_else(|| "Download has no length".to_string())?;
+        (0, total)
+    };
+    let mut file = if base > 0 {
+        std::fs::OpenOptions::new().append(true).open(part)
+    } else {
+        std::fs::File::create(part)
+    }
+    .map_err(|e| e.to_string())?;
+    let mut written = 0u64;
+    let mut last = std::time::Instant::now();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
+        // Never write past the length the response announced for itself.
+        let allowed = (total.saturating_sub(base + written)) as usize;
+        let take = chunk.len().min(allowed);
+        file.write_all(&chunk[..take]).map_err(|e| e.to_string())?;
+        written += take as u64;
+        if last.elapsed().as_millis() >= 150 {
+            emit(base + written, total);
+            last = std::time::Instant::now();
+        }
+        if take < chunk.len() {
+            return Err("Response carried more bytes than it declared".into());
+        }
+        // Stop the moment the announced length is satisfied; some proxies keep
+        // the socket open afterwards and the UI used to wait for the timeout.
+        if base + written >= total {
+            break;
+        }
+    }
+    drop(file);
+    emit(base + written, total);
+    // A body shorter than its announced length is a truncation even when the
+    // stream ends without an error.
+    if base + written < total {
+        return Err(format!(
+            "Download stopped at {} of {total} bytes",
+            base + written
+        ));
+    }
+    Ok(total)
+}
+
+/// GitHub's release CDN drops long asset streams mid-body; reqwest surfaces
+/// that as "error decoding response body" with every byte before the drop
+/// lost, and the button stays dead. Resume with `Range` from the bytes already
+/// on disk instead of restarting; three passes ride out a flaky link, all
+/// sharing one deadline so a stalling connect cannot freeze the UI for hours.
+async fn download_to(
+    client: &reqwest::Client,
+    url: &str,
+    part: &std::path::Path,
+    emit: &(dyn Fn(u64, u64) + Send + Sync),
+) -> Result<u64, String> {
+    let mut last = String::new();
+    let mut validator = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1800);
+    for attempt in 1..=3u32 {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            last = "Download timed out".into();
+            break;
+        }
+        match tokio::time::timeout(
+            left,
+            download_once(client, url, part, &mut validator, emit),
+        )
+        .await
+        {
+            Ok(Ok(total)) => return Ok(total),
+            Ok(Err(e)) => last = e,
+            Err(_) => last = "Download timed out".into(),
+        }
+        if attempt < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
+        }
+    }
+    // The last pass can consume every byte and still surface a stream error.
+    // Ask the CDN whether the file on disk is already the whole asset before
+    // throwing the work away.
+    if let Ok(meta) = std::fs::metadata(part) {
+        let have = meta.len();
+        if have > 0 && is_complete(client, url, have).await {
+            emit(have, have);
+            return Ok(have);
+        }
+    }
+    // Never leave a half-written installer behind to be opened by accident.
+    std::fs::remove_file(part).ok();
+    Err(last)
+}
+
+/// Only a `416` whose `bytes */N` equals `have` proves the file is whole: a
+/// `206` answering `bytes=have-` is non-empty whenever bytes are missing.
+async fn is_complete(client: &reqwest::Client, url: &str, have: u64) -> bool {
+    let req = client.get(url).header(reqwest::header::RANGE, format!("bytes={have}-"));
+    let Ok(resp) = req.send().await else { return false };
+    if resp.status() != reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        return false;
+    }
+    content_range_total(&resp).is_some_and(|total| total == have)
+}
+
 /// Fetch the release installer to a temp file, emitting `update_progress`
 /// ({downloaded,total} bytes) as it streams. Returns the local path; the UI
 /// then calls `run_update` so it can show "installing" first.
@@ -1389,33 +1603,253 @@ async fn download_update(app: tauri::AppHandle, url: String) -> Result<String, S
     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).ok_or("bad URL")?;
     let dir = std::env::temp_dir().join("lynko-update");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(name);
+    // One writer per .part. Two overlapping downloads would interleave writes
+    // into the same file and publish something neither of them finished.
+    static DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DOWNLOADING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    if DOWNLOADING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err("A download is already running".into());
+    }
+    let _guard = Guard;
+    // Unique per process and call: another Lynko instance updating at the same
+    // time cannot share (and corrupt) this file, and no stale `.part` from an
+    // earlier asset can ever be resumed.
+    let part = unique_part(&dir, name);
 
     let client = reqwest::Client::builder()
         .user_agent("Lynko-Desktop (https://github.com/ErfanBagheri404/Lynko)")
+        .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(1800))
+        .read_timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client.get(&url).send().await.map_err(|e| format!("Network error: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Download failed: HTTP {}", resp.status()));
+    let emit = |got: u64, total: u64| {
+        let _ = app.emit("update_progress", serde_json::json!({ "downloaded": got, "total": total }));
+    };
+    let total = download_to(&client, &url, &part, &emit).await?;
+    let have = std::fs::metadata(&part).map_err(|e| e.to_string())?.len();
+    if have != total {
+        return Err(format!("Downloaded {have} of {total} bytes"));
     }
-    let total = resp.content_length().unwrap_or(0);
-    let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut got: u64 = 0;
-    let mut last = std::time::Instant::now();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
-        std::io::Write::write_all(&mut file, &chunk).map_err(|e| e.to_string())?;
-        got += chunk.len() as u64;
-        if last.elapsed().as_millis() >= 150 {
-            let _ = app.emit("update_progress", serde_json::json!({ "downloaded": got, "total": total }));
-            last = std::time::Instant::now();
-        }
-    }
-    let _ = app.emit("update_progress", serde_json::json!({ "downloaded": got, "total": total }));
+    let path = dir.join(name);
+    std::fs::remove_file(&path).ok();
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A fake release asset: the first response lies about Content-Length and
+    /// hangs up a third of the way in, the second honours `Range` with a 206.
+    /// Proves an interrupted stream resumes instead of failing.
+    #[test]
+    fn download_resumes_after_dropped_stream() {
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = data.clone();
+        let saw_range = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw = saw_range.clone();
+        std::thread::spawn(move || {
+            for n in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => head.extend_from_slice(&buf[..k]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                if n == 0 {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        served.len()
+                    );
+                    s.write_all(&served[..100_000]).unwrap();
+                    // Socket closes here, leaving the body short of its
+                    // Content-Length - exactly what reqwest rejects.
+                } else {
+                    // A retry must resume, not silently refetch from zero.
+                    saw.store(
+                        head.to_lowercase().contains("range: bytes=100000-"),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                    let start: usize = head
+                        .split("bytes=")
+                        .nth(1)
+                        .unwrap_or("0-")
+                        .split('-')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap_or(0);
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\n\r\n",
+                        served.len() - start,
+                        start,
+                        served.len() - 1,
+                        served.len()
+                    );
+                    s.write_all(&served[start..]).unwrap();
+                }
+            }
+        });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("lynko-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("asset.part");
+        tauri::async_runtime::block_on(download_to(
+            &client,
+            &format!("http://{addr}/asset"),
+            &part,
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert!(
+            saw_range.load(std::sync::atomic::Ordering::SeqCst),
+            "retry refetched from zero instead of sending Range"
+        );
+        assert_eq!(std::fs::read(&part).unwrap(), data);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A proxy that keeps the socket open after the last byte used to leave
+    /// the progress bar at 100% forever; the stream must end on Content-Length.
+    #[test]
+    fn download_stops_on_full_body() {
+        let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = data.clone();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let mut head = Vec::new();
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => head.extend_from_slice(&buf[..k]),
+                }
+            }
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                served.len()
+            );
+            s.write_all(&served).unwrap();
+            // Hold the connection open instead of closing it.
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("lynko-test2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("asset.part");
+        let started = std::time::Instant::now();
+        tauri::async_runtime::block_on(download_to(
+            &client,
+            &format!("http://{addr}/asset"),
+            &part,
+            &|_, _| {},
+        ))
+        .unwrap();
+        // The server holds the socket for 10s; anything approaching that means
+        // the stream ran to the timeout instead of stopping on Content-Length.
+        assert!(started.elapsed().as_secs() < 5, "stream never ended");
+        assert_eq!(std::fs::read(&part).unwrap(), data);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An asset with no declared length cannot be trusted: a short body and a
+    /// complete one look identical, so the download is refused instead of
+    /// writing bytes whose end nobody announced.
+    #[test]
+    fn download_without_length_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let mut head = Vec::new();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => head.extend_from_slice(&buf[..k]),
+                    }
+                }
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let _ = s.write_all(&[0u8; 64]);
+            }
+        });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("lynko-test3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("asset.part");
+        let err = tauri::async_runtime::block_on(download_to(
+            &client,
+            &format!("http://{addr}/asset"),
+            &part,
+            &|_, _| {},
+        ))
+        .unwrap_err();
+        assert!(err.contains("no length"), "unexpected error: {err}");
+        assert!(!part.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The recovery path after three failed passes only trusts a 416 whose
+    /// `bytes */N` matches the bytes on disk.
+    #[test]
+    fn is_complete_only_accepts_a_matching_416() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for n in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let mut head = Vec::new();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => head.extend_from_slice(&buf[..k]),
+                    }
+                }
+                let total = if n == 0 { 100 } else { 101 };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n\r\n"
+                );
+            }
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/asset");
+        let ok = tauri::async_runtime::block_on(is_complete(&client, &url, 100));
+        let wrong = tauri::async_runtime::block_on(is_complete(&client, &url, 100));
+        assert!(ok);
+        assert!(!wrong);
+    }
 }
 
 /// Hand the downloaded installer to the OS and quit, so the installer can
