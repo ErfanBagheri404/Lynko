@@ -504,7 +504,7 @@ class ShareTabView(context: Context) : LinearLayout(context) {
     /** History glyph by extension — the same vocabulary as the picker tiles. */
     private fun iconFor(name: String): Int = when (name.substringAfterLast('.', "").lowercase()) {
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic",
-        "mp4", "mkv", "mov", "webm", "3gp", "mp3", "m4a", "wav", "ogg" -> R.drawable.ic_media
+        "mp4", "mkv", "mov", "webm", "3gp", "mp3", "m4a", "wav", "ogg", "flac" -> R.drawable.ic_media
         "txt", "md", "json", "log", "csv", "xml" -> R.drawable.ic_text
         else -> R.drawable.ic_file
     }
