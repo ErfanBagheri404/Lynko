@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Lang, LANGS, t as tr } from "./locales";
+import type { Capabilities } from './lynx-types';
 import {
   IconAudio, IconBack, IconBattery, IconBell, IconBellOff, IconCamera, IconClip,
   IconDevices, IconExpand, IconFiles, IconHome, IconMessages, IconNotes, IconPin, IconPlay,
@@ -69,16 +70,7 @@ interface Device {
   address: string;
   /** true when this row is the live link (desktop ↔ phone right now) */
   linked?: boolean;
-  caps: {
-    screen_capture: boolean;
-    input_injection: boolean;
-    text_input: boolean;
-    clipboard_sync: boolean;
-    file_transfer: boolean;
-    notifications: boolean;
-    audio_capture: boolean;
-    battery_status: boolean;
-  };
+  caps: Capabilities;
   paired: boolean;
   online: boolean;
 }
@@ -658,7 +650,7 @@ function Shell(props: ShellProps) {
             {view === "devices" && <DevicesView {...props} />}
             {view === "screen" && <ScreenView {...props} />}
             {view === "files" && <FilesView {...props} />}
-            {view === "phone" && <div className="view"><PhoneView lang={lang} connected={link.connected} invoke={api.invoke} on={api.on} toast={props.toast} /></div>}
+            {view === "phone" && <div className="view"><PhoneView lang={lang} connected={link.connected} caps={connectedDevice?.caps} invoke={api.invoke} on={api.on} toast={props.toast} /></div>}
             {view === "notifications" && <NotificationsView {...props} />}
             {view === "settings" && <SettingsView {...props} />}
           </>

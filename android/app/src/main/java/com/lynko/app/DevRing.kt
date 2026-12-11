@@ -5,14 +5,23 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 
 /** Find-my-phone ring (PR #21). Loops the default ringtone at max ring volume
- *  until told to stop; restores the previous volume either way.
+ *  for at most RING_MS, then stops on its own; restores the previous volume
+ *  either way. The ceiling keeps a lost desktop (Wi-Fi drop, kill -9) from
+ *  ringing the phone forever. ponytail: the desktop's toggle stays "on" after
+ *  the auto-stop — push a ring_state when a link is open if that bites.
  */
 object DevRing {
+    private const val RING_MS = 10_000L
     private var player: MediaPlayer? = null
     private var savedVolume = -1
+    private val main = Handler(Looper.getMainLooper())
+    private var ctx: Context? = null
+    private val timeout = Runnable { ctx?.let { stop(it) } }
 
     fun set(ctx: Context, on: Boolean) {
         if (on) {
@@ -34,6 +43,8 @@ object DevRing {
                     prepare()
                     start()
                 }
+                this.ctx = ctx.applicationContext
+                main.postDelayed(timeout, RING_MS)
             } catch (_: Exception) {
                 stop(ctx)
             }
@@ -41,6 +52,8 @@ object DevRing {
     }
 
     fun stop(ctx: Context) {
+        main.removeCallbacks(timeout)
+        this.ctx = null
         player?.let { try { it.stop() } catch (_: Exception) {} ; it.release() }
         player = null
         if (savedVolume >= 0) {

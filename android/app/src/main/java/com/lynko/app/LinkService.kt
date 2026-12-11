@@ -663,10 +663,22 @@ class LinkService : Service() {
             serviceType = "_lynko._tcp."
             port = LINK_PORT
             setAttribute("v", "1")
-            setAttribute("cap", "screen,audio,input,text,clip,files,notif,batt")
+            // Companion flags follow the live grants: a desktop that discovers
+            // the phone can grey out Messages before the user taps it.
+            val caps = buildString {
+                append("screen,audio,input,text,clip,files,notif,batt")
+                if (granted(android.Manifest.permission.READ_SMS)) append(",msg")
+                if (granted(android.Manifest.permission.READ_CALL_LOG)) append(",calls")
+                if (granted(
+                        if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+                        else android.Manifest.permission.READ_EXTERNAL_STORAGE)) append(",photos")
+                if (LinkNotifier.listener.get() != null) append(",media")
+                append(",ring")
+            }
+            setAttribute("cap", caps)
             // Duplicate under "caps" too: the first desktop builds read "cap",
             // newer builds read either. Both keys cost nothing in a TXT record.
-            setAttribute("caps", "screen,audio,input,text,clip,files,notif,batt")
+            setAttribute("caps", caps)
             // Human-readable label; the desktop already prefers this over the
             // raw mDNS fullname when displaying a discovered device.
             setAttribute("pretty_name", android.os.Build.MODEL.ifBlank { "Android" })
@@ -761,7 +773,16 @@ class LinkService : Service() {
                     .put("file_transfer", true)
                     .put("notifications", true)
                     .put("audio_capture", true)
-                    .put("battery_status", true))
+                    .put("battery_status", true)
+                    // Companion grants: the desktop hides a tab instead of
+                    // sending a command the phone answers with silence.
+                    .put("messages", granted(android.Manifest.permission.READ_SMS))
+                    .put("calls", granted(android.Manifest.permission.READ_CALL_LOG))
+                    .put("photos", granted(
+                        if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+                        else android.Manifest.permission.READ_EXTERNAL_STORAGE))
+                    .put("media", LinkNotifier.listener.get() != null)
+                    .put("ring", true))
                 .put("link_port", LINK_PORT)
                 .put("transfer_port", 7914)
                 .put("usb", UsbState.connected)
@@ -792,6 +813,12 @@ class LinkService : Service() {
             // Companion SMS push: one receiver for the whole process, registered
             // only while a desktop is linked (no idle battery cost).
             SmsSidecar.start(applicationContext)
+            // Live call state: the phone panel flips to ringing/offhook on its
+            // own instead of waiting for the desktop to re-poll call_log.
+            PhoneCalls.watch(applicationContext) { st ->
+                broadcastEvent("call_state", JSONObject()
+                    .put("state", st).put("number", "").put("name", ""))
+            }
             // Reconnect after a blip: cancel the capture idle watchdog —
             // the surviving screenSession is already pushing frames to this
             // new connection — and re-pin the radio for the fresh session.
@@ -808,6 +835,7 @@ class LinkService : Service() {
             // the NEXT session.
             LinkNotifier.dnd.set(false)
             SmsSidecar.stop(applicationContext)
+            PhoneCalls.unwatch(applicationContext)
             // A find-my-phone ring must never outlive the link, or the user
             // cannot silence it from the desktop. Restores ring volume too.
             DevRing.stop(applicationContext)
@@ -1132,6 +1160,14 @@ class LinkService : Service() {
             "device_info" -> sendEvent(conn, "device_info", DeviceFacts.read(applicationContext))
             else -> sendEvent(conn, "log", JSONObject().put("msg", "unknown command: $t"))
         }
+    }
+
+    private fun granted(perm: String) =
+        checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Every open socket, not one: a second desktop must also see a live call. */
+    private fun broadcastEvent(type: String, payload: JSONObject) {
+        linkServer?.connections?.toList()?.forEach { sendEvent(it, type, payload) }
     }
 
     private fun sendEvent(conn: WebSocket, type: String, payload: JSONObject) {

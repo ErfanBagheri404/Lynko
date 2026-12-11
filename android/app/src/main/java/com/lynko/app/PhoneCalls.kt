@@ -1,10 +1,16 @@
+@file:Suppress("DEPRECATION") // PhoneStateListener fallback below API 31
+
 package com.lynko.app
 
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.CallLog
 import android.telecom.TelecomManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import org.json.JSONArray
 
 /** Call log + dial/end for the Companion tab (PR #21).
@@ -78,4 +84,48 @@ object PhoneCalls {
         "answer" -> "answer not supported"
         else -> "unknown action $action"
     } }
+
+    /** Live call state ("idle" | "ringing" | "offhook") while a desktop is
+     *  linked, so the phone panel settles without polling. Registration is
+     *  idempotent; the callback fires on the main looper, which is where
+     *  `emit` may be called from. */
+    private var watcher: Any? = null
+
+    fun watch(ctx: Context, emit: (String) -> Unit) {
+        if (watcher != null) return
+        val app = ctx.applicationContext
+        val tm = app.getSystemService(TelephonyManager::class.java) ?: return
+        val push: (Int) -> Unit = { st -> emit(state(st)) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) = push(state)
+                }
+                tm.registerTelephonyCallback(app.mainExecutor, cb)
+                watcher = cb
+            } else {
+                val l = object : PhoneStateListener() {
+                    override fun onCallStateChanged(state: Int, number: String?) = push(state)
+                }
+                tm.listen(l, PhoneStateListener.LISTEN_CALL_STATE)
+                watcher = l
+            }
+        }
+    }
+
+    fun unwatch(ctx: Context) {
+        val w = watcher ?: return
+        watcher = null
+        runCatching {
+            val tm = ctx.applicationContext.getSystemService(TelephonyManager::class.java) ?: return
+            if (w is TelephonyCallback) tm.unregisterTelephonyCallback(w)
+            else if (w is PhoneStateListener) tm.listen(w, PhoneStateListener.LISTEN_NONE)
+        }
+    }
+
+    private fun state(st: Int) = when (st) {
+        TelephonyManager.CALL_STATE_RINGING -> "ringing"
+        TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"
+        else -> "idle"
+    }
 }

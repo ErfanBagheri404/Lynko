@@ -8,12 +8,13 @@ import { text, type EnhancementKey } from './strings';
    because there is no position-change event). */
 
 type Unsub = () => void;
-interface Thread { id: number; address: string; name: string; snippet: string; ts: number }
+interface Thread { id: number; address: string; name: string; snippet: string; ts: number; unread?: number }
 interface Msg { id: number; address: string; name: string; body: string; ts: number; outgoing: boolean }
 interface Call { id: number; number: string; name: string; ts: number; kind: string; duration: number }
 interface Media { playing: boolean; title: string; artist: string; album: string; app: string; position: number; duration: number }
 interface Photo { id: string; name: string; mime: string; size: number; width: number; height: number; ts: number }
-interface Caps { messages?: boolean; calls?: boolean; media?: boolean; photos?: boolean }
+interface Caps { messages?: boolean; calls?: boolean; media?: boolean; photos?: boolean; ring?: boolean }
+const unreadOf = (n?: number) => (n && n > 0 ? (n > 99 ? '99+' : String(n)) : '');
 
 type Tab = 'messages' | 'calls' | 'media' | 'photos';
 const S = {
@@ -119,6 +120,9 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
 
   const openThread = (th: Thread) => {
     setThread(th); threadId.current = th.id; setMsgs([]);
+    // Phone clears the thread's unread on read; mirror it here so the badge
+    // does not survive a tap while the list is still the stale snapshot.
+    if (th.unread) setThreads((list) => list.map((x) => (x.id === th.id ? { ...x, unread: 0 } : x)));
     void invoke('sms_messages', { threadId: th.id, limit: MSG_PAGE }).catch((e) => toast(String(e), 'err'));
   };
   const reply = () => {
@@ -151,7 +155,10 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
           {threads.length === 0 ? <p className="empty-inline">{t(lang, 'noThreads')}</p> : threads.map((th) => (
             <button className="set-row phone-row" key={th.id} onClick={() => openThread(th)}>
               <div className="what"><strong dir="auto">{th.name || th.address}</strong><span dir="auto">{th.snippet}</span></div>
-              <div className="row">{at(th.ts, lang)}</div>
+              <div className="row">
+                {unreadOf(th.unread) && <span className="rail-badge">{unreadOf(th.unread)}</span>}
+                {at(th.ts, lang)}
+              </div>
             </button>
           ))}
         </div>
