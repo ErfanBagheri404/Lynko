@@ -28,9 +28,10 @@ object PhoneCalls {
         )
         ctx.contentResolver.query(
             CallLog.Calls.CONTENT_URI, cols, null, null,
-            "${CallLog.Calls.DATE} DESC LIMIT $limit",
+            "${CallLog.Calls.DATE} DESC",
         )?.use { c ->
-            while (c.moveToNext()) {
+            // Some CallLog providers reject LIMIT in the sort clause; stop early.
+            while (out.length() < limit && c.moveToNext()) {
                 out.put(org.json.JSONObject()
                     .put("id", c.getLong(0))
                     .put("number", c.getString(1) ?: "")

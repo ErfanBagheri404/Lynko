@@ -20,7 +20,7 @@ type Tab = 'messages' | 'calls' | 'media' | 'photos';
 const S = {
   phone:'phoneNav', messages:'phoneMessages', calls:'phoneCalls', media:'phoneMedia', photos:'phonePhotos',
   ring:'phoneRing', ringStop:'phoneRingStop', send:'phoneSend', compose:'phoneCompose', back:'phoneBack',
-  noThreads:'phoneThreadEmpty', noCalls:'phoneCallEmpty', noMedia:'phoneMediaEmpty', noPhotos:'phonePhotoEmpty',
+  noThreads:'phoneThreadEmpty', noCalls:'phoneCallEmpty', noMedia:'phoneMediaEmpty', noPhotos:'phonePhotoEmpty', more:'phoneMore',
   save:'phoneSave', saved:'phoneSave', close:'phoneClose', prev:'phonePrev', next:'phoneNext',
   play:'phonePlay', pause:'phonePause', call:'phoneCall', notConnected:'phoneNotConnected',
   noGrant:'phoneNoGrant', offline:'phoneOffline',
@@ -46,11 +46,13 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   const [calls, setCalls] = useState<Call[]>([]);
   const [media, setMedia] = useState<Media | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
+  const [photoTotal, setPhotoTotal] = useState(0);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [big, setBig] = useState<{ id: string; url: string } | null>(null);
   const [ringing, setRinging] = useState(false);
   const [callState, setCallState] = useState<{ state: string; name: string; number: string } | null>(null);
   const threadId = useRef<number | null>(null);
+  const photoFrom = useRef(0);
   const asked = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -78,7 +80,14 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
           setCallState(d.state === 'idle' ? null : { state: String(d.state ?? ''), name: String(d.name ?? ''), number: String(d.number ?? '') });
           break;
         case 'media_state': setMedia(d as unknown as Media); break;
-        case 'photos': setPhotos((d.items as Photo[]) ?? []); break;
+        case 'photos': {
+          const items = (d.items as Photo[]) ?? [];
+          setPhotoTotal(Number(d.total ?? items.length));
+          if (photoFrom.current > 0) setPhotos((list) => [...list, ...items]);
+          else setPhotos(items);
+          photoFrom.current = 0;
+          break;
+        }
         case 'photo_data': {
           const b64 = String(d.data_b64 ?? '');
           if (d.error || !b64) break;
@@ -224,14 +233,24 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
     return (
       <div className="card">
         {photos.length === 0 ? <p className="empty-inline">{t(lang, 'noPhotos')}</p> : (
-          <div className="phone-grid">
+          <>
+            <div className="phone-grid">
             {photos.map((p) => (
               <button key={p.id} onClick={() => send('photo_fetch', { id: p.id, full: true })}
                 title={p.name || p.id} aria-label={p.name || p.id}>
                 {thumbs[p.id] ? <img src={thumbs[p.id]} alt={p.name} /> : <span>{at(p.ts, lang)}</span>}
               </button>
             ))}
-          </div>
+            </div>
+            {photos.length < photoTotal && (
+              <div className="row">
+                <button className="btn sm ghost" onClick={() => {
+                  photoFrom.current = photos.length;
+                  void invoke('photo_list', { offset: photos.length, limit: PHOTO_PAGE }).catch(() => { photoFrom.current = 0; });
+                }}>{t(lang, 'more')}</button>
+              </div>
+            )}
+          </>
         )}
       </div>
     );

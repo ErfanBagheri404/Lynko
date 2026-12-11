@@ -15,7 +15,8 @@ object DeviceFacts {
         val ip = try {
             @Suppress("DEPRECATION")
             val raw = wm?.connectionInfo?.ipAddress ?: 0
-            if (raw == 0) "" else listOf(24, 16, 8, 0).joinToString(".") {
+            // ipAddress is little-endian: byte 0 is the first octet.
+            if (raw == 0) "" else listOf(0, 8, 16, 24).joinToString(".") {
                 ((raw shr it) and 0xFF).toString()
             }
         } catch (_: Exception) { "" }

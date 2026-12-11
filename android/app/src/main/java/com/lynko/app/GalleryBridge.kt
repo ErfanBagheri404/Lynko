@@ -29,7 +29,7 @@ object GalleryBridge {
     fun list(ctx: Context, offset: Int, limit: Int): JSONObject {
         val items = JSONArray()
         ctx.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols, null, null, null,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols, null, null, dir,
         )?.use { c ->
             val total = c.count
             // CursorWindow-backed: move to offset, then read `limit` rows.
