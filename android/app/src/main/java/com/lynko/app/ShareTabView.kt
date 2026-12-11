@@ -7,6 +7,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
@@ -14,11 +15,10 @@ import androidx.core.content.res.ResourcesCompat
 /**
  * LocalSend parity for phone file sharing, one scrolling tab:
  *
- *   RECEIVE  alias + visual id + enable toggle
- *   SELECTION card (Files / Size) — shared by the picker rows below
- *   INFO     Device name / IP address / Port
- *   SEND     picker row (File / Media / Text / Paste) + target line
+ *   SEND     target card (who) + four icon tiles (File / Media / Text / Paste)
+ *   SELECTION card (Files / Size) replaces the tiles once something is staged
  *   PROGRESS live transfer panel (LocalSend progressPage rows)
+ *   RECEIVE  enable toggle + IP / Port (send-first tab, like LocalSend)
  *   HISTORY  transfer history list
  *
  * Flat design law: hairline #303034 separators, 2px corners, amber #FFB454
@@ -87,16 +87,16 @@ class ShareTabView(context: Context) : LinearLayout(context) {
         buildHeader()
         // LocalSend-style target device card: who you're sending to + state.
         targetCard.orientation = VERTICAL
-        add(this, targetCard, top = dp(8), bottom = dp(8))
+        add(this, targetCard, top = dp(8), bottom = dp(4))
+        // Send options sit under the target: choose content, then the card
+        // turns into the Selection block (LocalSend's send-tab order).
+        buildSend()
         selectionCard.orientation = VERTICAL
         add(this, selectionCard)
-        infoBox.orientation = VERTICAL
-        add(this, infoBox, top = dp(8))
-        buildSend()
-        // progressCard / historyCard below; single hairline separates them.
         progressCard.orientation = VERTICAL
         add(this, progressCard)
-        hairline(dp(12), dp(12))
+        // Receive last — this tab is send-first, like LocalSend's tabs.
+        buildReceive()
         historyCard.orientation = VERTICAL
         add(this, historyCard)
 
@@ -169,7 +169,13 @@ class ShareTabView(context: Context) : LinearLayout(context) {
         add(this, visualId, bottom = dp(8))
         // Amber accent underline under the alias block.
         addView(View(context).apply { setBackgroundColor(amber) }, LayoutParams(dp(36), dp(2)))
+    }
 
+    // --------------------------------------------------------------- RECEIVE
+
+    /** Enable toggle + IP/port, kept below Send: the tab is send-first. */
+    private fun buildReceive() {
+        hairline(dp(16), dp(12))
         receiveBtn.typeface = uiBold
         receiveBtn.textSize = 15f
         receiveBtn.setTextColor(amber)
@@ -177,31 +183,56 @@ class ShareTabView(context: Context) : LinearLayout(context) {
         receiveBtn.stateListAnimator = null
         receiveBtn.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(48))
         receiveBtn.setOnClickListener { Haptics.tap(it); onReceive?.invoke() }
-        add(this, receiveBtn, top = dp(20), bottom = dp(6))
+        add(this, receiveBtn)
+        infoBox.orientation = VERTICAL
+        add(this, infoBox, top = dp(4))
+        hairline(dp(12), dp(0))
     }
 
     // ------------------------------------------------------------------ SEND
 
     private fun buildSend() {
-        add(this, tv(Loc.t("phone", "send_title"), 18f, fgColor, bold = true), top = dp(4), bottom = dp(12))
-        pickerRow.orientation = HORIZONTAL
-        pickerRow.gravity = Gravity.CENTER_VERTICAL
+        add(this, tv(Loc.t("phone", "send_title"), 18f, fgColor, bold = true), top = dp(14), bottom = dp(10))
+        // Four equal ways to stage content, as icon-over-label tiles: same four
+        // destinations LocalSend ships, and the glyphs make them scannable.
+        // None is "selected" — hairline only, amber stays for live state.
+        pickerRow.orientation = VERTICAL
         val pickers = listOf(
-            "picker_file" to { onPickFile?.invoke() ?: onChoose?.invoke() },
-            "picker_media" to { onPickMedia?.invoke() ?: onChoose?.invoke() },
-            "picker_text" to { onPickText?.invoke() ?: onChoose?.invoke() },
-            "picker_paste" to { onPaste?.invoke() ?: onChoose?.invoke() },
+            Triple("picker_file", R.drawable.ic_file) { onPickFile?.invoke() ?: onChoose?.invoke() },
+            Triple("picker_media", R.drawable.ic_media) { onPickMedia?.invoke() ?: onChoose?.invoke() },
+            Triple("picker_text", R.drawable.ic_text) { onPickText?.invoke() ?: onChoose?.invoke() },
+            Triple("picker_paste", R.drawable.ic_paste) { onPaste?.invoke() ?: onChoose?.invoke() },
         )
-        pickers.forEachIndexed { i, (key, cb) ->
-            // None of the four is "selected" — they are four equal ways to
-            // stage content. Filling the first amber read as a chosen tab.
-            pickerRow.addView(
-                amp(Loc.t("phone", key), primary = false, height = 46) { cb() },
-                LayoutParams(0, dp(46), 1f).apply { if (i > 0) marginStart = dp(8) }
-            )
+        pickers.chunked(2).forEachIndexed { r, pair ->
+            val row = LinearLayout(context).apply { orientation = HORIZONTAL }
+            pair.forEachIndexed { i, (key, icon, cb) ->
+                row.addView(tile(Loc.t("phone", key), icon) { cb() },
+                    LayoutParams(0, dp(78), 1f).apply { if (i > 0) marginStart = dp(8) })
+            }
+            pickerRow.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                if (r > 0) topMargin = dp(8)
+            })
         }
-        add(this, pickerRow, bottom = dp(16))
+        add(this, pickerRow, bottom = dp(12))
     }
+
+    /** Flat icon-over-label picker tile. */
+    private fun tile(label: String, icon: Int, onClick: () -> Unit) =
+        LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            background = ResourcesCompat.getDrawable(resources, R.drawable.tile_outline, null)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { Haptics.tap(it); onClick() }
+            addView(ImageView(context).apply {
+                setImageResource(icon)
+                setColorFilter(dimColor)
+            }, LayoutParams(dp(24), dp(24)))
+            addView(tv(label, 13f, fgColor), LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(7)
+            })
+        }
 
     // ----------------------------------------------------------------- render
 
@@ -457,6 +488,10 @@ class ShareTabView(context: Context) : LinearLayout(context) {
                         android.text.format.DateFormat.getDateFormat(ctx).format(java.util.Date(t)),
                         12f, dimColor))
                 }
+                row.addView(ImageView(ctx).apply {
+                    setImageResource(iconFor(o.optString("name")))
+                    setColorFilter(dimColor)
+                }, LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
                 historyCard.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
             }
             add(historyCard, amp(Loc.t("phone", "open_folder"), false, 44) { onOpenFolder?.invoke() }, top = dp(10))
@@ -464,6 +499,14 @@ class ShareTabView(context: Context) : LinearLayout(context) {
                 HistoryStore.clear(ctx); render()
             }, top = dp(8), bottom = dp(4))
         }
+    }
+
+    /** History glyph by extension — the same vocabulary as the picker tiles. */
+    private fun iconFor(name: String): Int = when (name.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic",
+        "mp4", "mkv", "mov", "webm", "3gp", "mp3", "m4a", "wav", "ogg", "flac" -> R.drawable.ic_media
+        "txt", "md", "json", "log", "csv", "xml" -> R.drawable.ic_text
+        else -> R.drawable.ic_file
     }
 
     /** This device's LAN IPv4 (first non-loopback site-local). */

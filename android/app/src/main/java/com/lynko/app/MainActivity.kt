@@ -123,8 +123,19 @@ class MainActivity : AppCompatActivity() {
 
         // Share tab lives in the same container the old Screen tab used.
         screenTab = ShareTabView(this)
+        // ScrollView: tiles + receive + history overflow small screens and the
+        // history list must stay reachable.
         screenContainer.addView(
-            screenTab,
+            ScrollView(this).apply {
+                isFillViewport = true
+                addView(
+                    screenTab,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            },
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
