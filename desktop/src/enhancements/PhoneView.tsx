@@ -93,6 +93,10 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
     return () => { live = false; unsubs.forEach((u) => u()); };
   }, [invoke, on, toast]);
 
+  /* A new link starts empty: drop the memo so every tab refetches after a
+     reconnect instead of showing the snapshot from before the drop. */
+  useEffect(() => { if (!connected) asked.current.clear(); }, [connected]);
+
   /* Load a tab's data when it opens, once per link. */
   useEffect(() => {
     if (!connected) return;

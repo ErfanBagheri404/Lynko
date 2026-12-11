@@ -8,12 +8,13 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import org.json.JSONObject
 
 /** Find-my-phone ring (PR #21). Loops the default ringtone at max ring volume
  *  for at most RING_MS, then stops on its own; restores the previous volume
  *  either way. The ceiling keeps a lost desktop (Wi-Fi drop, kill -9) from
- *  ringing the phone forever. ponytail: the desktop's toggle stays "on" after
- *  the auto-stop — push a ring_state when a link is open if that bites.
+ *  ringing the phone forever. ring_state goes back over the link on both start
+ *  and the auto-stop, so the desktop toggle never lies.
  */
 object DevRing {
     private const val RING_MS = 10_000L
@@ -45,6 +46,7 @@ object DevRing {
                 }
                 this.ctx = ctx.applicationContext
                 main.postDelayed(timeout, RING_MS)
+                push(true)
             } catch (_: Exception) {
                 stop(ctx)
             }
@@ -61,5 +63,15 @@ object DevRing {
                 ?.setStreamVolume(AudioManager.STREAM_RING, savedVolume, 0)
             savedVolume = -1
         }
+        push(false)
+    }
+
+    /** Mirror the real ring state so the desktop toggle settles after the cap. */
+    private fun push(on: Boolean) {
+        val send = LinkNotifier.broadcaster.get() ?: return
+        try {
+            send(JSONObject().put("t", "ring_state")
+                .put("d", JSONObject().put("on", on)).toString())
+        } catch (_: Exception) {}
     }
 }

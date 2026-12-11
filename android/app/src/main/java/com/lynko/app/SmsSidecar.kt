@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.provider.Telephony
-import android.telephony.SmsMessage
 import android.telephony.SmsManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -110,8 +109,12 @@ object SmsSidecar {
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 val send = LinkNotifier.broadcaster.get() ?: return
-                val msgs = Telephony.Sms.Intents.getMessagesFromIntent(i) ?: return
-                for (m in msgs) send(envelope(m))
+                // Multipart SMS arrives as one intent with N part-sized bodies;
+                // join them so the desktop shows one bubble, not one per 160 chars.
+                val parts = Telephony.Sms.Intents.getMessagesFromIntent(i) ?: return
+                val first = parts.firstOrNull() ?: return
+                val body = parts.joinToString("") { it.displayMessageBody ?: it.messageBody ?: "" }
+                send(envelope(c, first.originatingAddress ?: "", body, first.timestampMillis))
             }
         }
         try {
@@ -131,10 +134,13 @@ object SmsSidecar {
         try { ctx.unregisterReceiver(r) } catch (_: Exception) {}
     }
 
-    private fun envelope(m: SmsMessage): String {
-        val address = m.originatingAddress ?: ""
-        val ts = m.timestampMillis
-        val body = m.displayMessageBody ?: m.messageBody ?: ""
+    private fun envelope(ctx: Context, address: String, body: String, ts: Long): String {
+        // The provider assigns the thread id and the broadcast can land before
+        // the inbox write. getOrCreateThreadId is the same lookup the messaging
+        // app does, so the id matches the thread the desktop would open.
+        val threadId = try {
+            Telephony.Threads.getOrCreateThreadId(ctx, address)
+        } catch (_: Exception) { 0L }
         val msg = JSONObject()
             .put("id", ts) // provider id is only assigned once the inbox write lands
             .put("address", address)
@@ -143,7 +149,7 @@ object SmsSidecar {
             .put("ts", ts)
             .put("outgoing", false)
         val thread = JSONObject()
-            .put("id", 0)
+            .put("id", threadId)
             .put("address", address)
             .put("name", "")
             .put("snippet", body)

@@ -19,7 +19,10 @@ object MediaSessionBridge {
     private fun active(ctx: Context): MediaController? = try {
         val mgr = ctx.getSystemService(MediaSessionManager::class.java)
         val comp = ComponentName(ctx, LynkoNotificationListener::class.java)
-        mgr.getActiveSessions(comp).firstOrNull { it.playbackState != null }
+        // Several apps can hold a session; the playing one is the one the user
+        // means, even when a paused session was registered first.
+        val all = mgr.getActiveSessions(comp).filter { it.playbackState != null }
+        all.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: all.firstOrNull()
     } catch (_: Exception) {
         null
     }
