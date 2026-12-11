@@ -48,7 +48,7 @@ object PhoneCalls {
     }
 
     /** "dialing" | "ended" | error text. `answer` is not possible in-app. */
-    fun act(ctx: Context, action: String, number: String?): String = when (action) {
+    fun act(ctx: Context, action: String, number: String?): String { return when (action) {
         "dial" -> {
             val n = number?.trim().orEmpty()
             if (n.isEmpty()) return "missing number"
@@ -77,5 +77,5 @@ object PhoneCalls {
         }
         "answer" -> "answer not supported"
         else -> "unknown action $action"
-    }
+    } }
 }

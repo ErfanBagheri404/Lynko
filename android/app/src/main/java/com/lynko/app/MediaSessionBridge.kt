@@ -42,9 +42,11 @@ object MediaSessionBridge {
 
     /** Returns false when no session exists. */
     fun control(ctx: Context, action: String): Boolean {
-        val tc = active(ctx)?.transportControls ?: return false
+        val c = active(ctx) ?: return false
+        val tc = c.transportControls
         when (action) {
-            "toggle" -> tc.playPause()
+            // TransportControls has no playPause(); decide from live state.
+            "toggle" -> if (c.playbackState?.state == PlaybackState.STATE_PLAYING) tc.pause() else tc.play()
             "play" -> tc.play()
             "pause" -> tc.pause()
             "next" -> tc.skipToNext()
