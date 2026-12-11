@@ -1,0 +1,157 @@
+package com.lynko.app
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.provider.Telephony
+import android.telephony.SmsMessage
+import android.telephony.SmsManager
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** SMS over the control link (Companion, PR #21).
+ *
+ *  Read paths go straight to the `sms` provider. Sending uses the default SIM
+ *  through SmsManager. No contact lookup: threading a display name per address
+ *  needs READ_CONTACTS plus a PhoneLookup per thread; the desktop already shows
+ *  the raw number, so `name` stays empty. ponytail: add PhoneLookup if the UI
+ *  ever needs contact names.
+ */
+object SmsSidecar {
+    private var rx: BroadcastReceiver? = null
+
+    /** Newest thread per address, newest first. */
+    fun threads(ctx: Context): JSONArray {
+        val out = JSONArray()
+        val cols = arrayOf(
+            Telephony.Sms._ID, Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE,
+            Telephony.Sms.READ,
+        )
+        ctx.contentResolver.query(
+            Telephony.Sms.CONTENT_URI, cols, null, null, "${Telephony.Sms.DATE} DESC",
+        )?.use { c ->
+            val seen = HashSet<Long>()
+            while (c.moveToNext()) {
+                val threadId = c.getLong(1)
+                if (!seen.add(threadId)) continue
+                val ts = c.getLong(4)
+                out.put(threadJson(ctx, threadId, c.getString(2) ?: "", c.getString(3) ?: "", ts))
+            }
+        }
+        return out
+    }
+
+    /** Oldest → newest so the desktop can append without re-sorting. */
+    fun messages(ctx: Context, threadId: Long, limit: Int): JSONArray {
+        val out = JSONArray()
+        val cols = arrayOf(
+            Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
+            Telephony.Sms.DATE, Telephony.Sms.TYPE,
+        )
+        ctx.contentResolver.query(
+            Telephony.Sms.CONTENT_URI, cols, "${Telephony.Sms.THREAD_ID}=?",
+            arrayOf(threadId.toString()), "${Telephony.Sms.DATE} DESC LIMIT $limit",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val msg = JSONObject()
+                    .put("id", c.getLong(0))
+                    .put("address", c.getString(1) ?: "")
+                    .put("name", "")
+                    .put("body", c.getString(2) ?: "")
+                    .put("ts", c.getLong(3))
+                    .put("outgoing", isOutgoing(c.getInt(4)))
+                out.put(msg)
+            }
+        }
+        // Reverse into ascending order without a second query.
+        val asc = JSONArray()
+        for (i in out.length() - 1 downTo 0) asc.put(out.get(i))
+        return asc
+    }
+
+    /** Returns null on success, else the failure reason. Delivery is not tracked. */
+    fun send(ctx: Context, address: String, body: String): String? = try {
+        val sms = if (Build.VERSION.SDK_INT >= 31)
+            ctx.getSystemService(SmsManager::class.java)
+        else @Suppress("DEPRECATION") SmsManager.getDefault()
+        val parts = sms.divideMessage(body)
+        if (parts.size > 1) sms.sendMultipartTextMessage(address, null, parts, null, null)
+        else sms.sendTextMessage(address, null, body, null, null)
+        null
+    } catch (e: Exception) {
+        e.message ?: e.javaClass.simpleName
+    }
+
+    private fun isOutgoing(type: Int) =
+        type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX
+
+    private fun threadJson(ctx: Context, id: Long, address: String, snippet: String, ts: Long) =
+        JSONObject()
+            .put("id", id)
+            .put("address", address)
+            .put("name", "")
+            .put("snippet", snippet)
+            .put("ts", ts)
+            .put("unread", unreadCount(ctx, id))
+
+    private fun unreadCount(ctx: Context, threadId: Long): Int =
+        ctx.contentResolver.query(
+            Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID),
+            "${Telephony.Sms.THREAD_ID}=? AND ${Telephony.Sms.READ}=0 AND ${Telephony.Sms.TYPE}=?",
+            arrayOf(threadId.toString(), Telephony.Sms.MESSAGE_TYPE_INBOX.toString()), null,
+        )?.use { it.count } ?: 0
+
+    /** Push inbound SMS while a desktop is linked. Idempotent. */
+    fun start(ctx: Context) {
+        if (rx != null) return
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val send = LinkNotifier.broadcaster.get() ?: return
+                val msgs = Telephony.Sms.Intents.getMessagesFromIntent(i) ?: return
+                for (m in msgs) send(envelope(m))
+            }
+        }
+        try {
+            val filter = IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION)
+            if (Build.VERSION.SDK_INT >= 33)
+                ctx.registerReceiver(r, filter, Context.RECEIVER_EXPORTED)
+            else @Suppress("DEPRECATION") ctx.registerReceiver(r, filter)
+            rx = r
+        } catch (_: Exception) {
+            rx = null
+        }
+    }
+
+    fun stop(ctx: Context) {
+        val r = rx ?: return
+        rx = null
+        try { ctx.unregisterReceiver(r) } catch (_: Exception) {}
+    }
+
+    private fun envelope(m: SmsMessage): String {
+        val address = m.originatingAddress ?: ""
+        val ts = m.timestampMillis
+        val body = m.displayMessageBody ?: m.messageBody ?: ""
+        val msg = JSONObject()
+            .put("id", ts) // provider id is only assigned once the inbox write lands
+            .put("address", address)
+            .put("name", "")
+            .put("body", body)
+            .put("ts", ts)
+            .put("outgoing", false)
+        val thread = JSONObject()
+            .put("id", 0)
+            .put("address", address)
+            .put("name", "")
+            .put("snippet", body)
+            .put("ts", ts)
+            .put("unread", 1)
+        return JSONObject()
+            .put("t", "sms_incoming")
+            .put("d", JSONObject().put("thread", thread).put("message", msg))
+            .toString()
+    }
+}

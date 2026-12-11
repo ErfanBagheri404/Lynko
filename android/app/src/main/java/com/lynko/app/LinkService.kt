@@ -789,6 +789,9 @@ class LinkService : Service() {
             // polling thread, killing the whole process (accessibility svc
             // included → MIUI "not working" → gestures refused). Guard it.
             ClipSync.start(applicationContext) { json -> if (conn.isOpen) try { conn.send(json) } catch (_: Exception) {} }
+            // Companion SMS push: one receiver for the whole process, registered
+            // only while a desktop is linked (no idle battery cost).
+            SmsSidecar.start(applicationContext)
             // Reconnect after a blip: cancel the capture idle watchdog —
             // the surviving screenSession is already pushing frames to this
             // new connection — and re-pin the radio for the fresh session.
@@ -804,6 +807,10 @@ class LinkService : Service() {
             // must not leave the phone silently swallowing notifications for
             // the NEXT session.
             LinkNotifier.dnd.set(false)
+            SmsSidecar.stop(applicationContext)
+            // A find-my-phone ring must never outlive the link, or the user
+            // cannot silence it from the desktop. Restores ring volume too.
+            DevRing.stop(applicationContext)
             PhoneAudio.unmute(applicationContext)
             releaseWifiLowLatency()
             releaseScreenWakeLock()
@@ -1051,6 +1058,78 @@ class LinkService : Service() {
                 sendEvent(conn, "log", JSONObject()
                     .put("msg", if (ok) "launched $pkg" else "cannot launch $pkg"))
             }
+            // ---- Companion tab (PR #21) -----------------------------------
+            // All run on the WS reader thread; provider queries are fast and
+            // the desktop pages them (limit/offset), so no worker is needed.
+            "sms_threads" -> sendEvent(conn, "sms_threads",
+                JSONObject().put("items", SmsSidecar.threads(applicationContext)))
+            "sms_messages" -> {
+                val o = d as? JSONObject
+                val threadId = o?.optLong("thread_id", 0L) ?: 0L
+                val limit = (o?.optInt("limit", 50) ?: 50).coerceIn(1, 500)
+                sendEvent(conn, "sms_messages", JSONObject()
+                    .put("thread_id", threadId)
+                    .put("items", SmsSidecar.messages(applicationContext, threadId, limit)))
+            }
+            "sms_send" -> {
+                val o = d as? JSONObject
+                val address = o?.optString("address", "").orEmpty()
+                val body = o?.optString("body", "").orEmpty()
+                if (address.isBlank() || body.isBlank()) {
+                    sendEvent(conn, "sms_sent", JSONObject()
+                        .put("address", address).put("ok", false).put("error", "address/body required"))
+                } else {
+                    val err = SmsSidecar.send(applicationContext, address, body)
+                    sendEvent(conn, "sms_sent", JSONObject()
+                        .put("address", address).put("ok", err == null)
+                        .put("error", err ?: JSONObject.NULL))
+                }
+            }
+            "call_log" -> {
+                val limit = ((d as? JSONObject)?.optInt("limit", 50) ?: 50).coerceIn(1, 500)
+                sendEvent(conn, "call_log",
+                    JSONObject().put("items", PhoneCalls.log(applicationContext, limit)))
+            }
+            "call_action" -> {
+                val o = d as? JSONObject
+                val action = o?.optString("action", "").orEmpty()
+                val number = o?.optString("number", "")?.takeIf { it.isNotBlank() }
+                val state = PhoneCalls.act(applicationContext, action, number)
+                sendEvent(conn, "call_state", JSONObject()
+                    .put("state", state).put("number", number ?: "").put("name", ""))
+            }
+            "media_get" -> sendEvent(conn, "media_state", MediaSessionBridge.state(applicationContext))
+            "media_control" -> {
+                val action = (d as? JSONObject)?.optString("action", "") ?: ""
+                if (!MediaSessionBridge.control(applicationContext, action)) {
+                    sendEvent(conn, "log", JSONObject().put("msg", "no media session for $action"))
+                }
+                // Echo the fresh snapshot either way so the desktop UI settles.
+                sendEvent(conn, "media_state", MediaSessionBridge.state(applicationContext))
+            }
+            "photo_list" -> {
+                val o = d as? JSONObject
+                val offset = (o?.optInt("offset", 0) ?: 0).coerceAtLeast(0)
+                val limit = (o?.optInt("limit", 50) ?: 50).coerceIn(1, 200)
+                sendEvent(conn, "photos", GalleryBridge.list(applicationContext, offset, limit))
+            }
+            "photo_fetch" -> {
+                val o = d as? JSONObject
+                val id = o?.optString("id", "") ?: ""
+                val full = o?.optBoolean("full", false) ?: false
+                val body = GalleryBridge.fetch(applicationContext, id, full)
+                sendEvent(conn, "photo_data", JSONObject()
+                    .put("id", id).put("full", full)
+                    .put("mime", body.optString("mime", ""))
+                    .put("data_b64", body.optString("data_b64", ""))
+                    .put("error", body.optString("error", "").ifBlank { JSONObject.NULL }))
+            }
+            "ring" -> {
+                val on = (d as? JSONObject)?.optBoolean("on", false) ?: false
+                DevRing.set(applicationContext, on)
+                sendEvent(conn, "ring_state", JSONObject().put("on", on))
+            }
+            "device_info" -> sendEvent(conn, "device_info", DeviceFacts.read(applicationContext))
             else -> sendEvent(conn, "log", JSONObject().put("msg", "unknown command: $t"))
         }
     }

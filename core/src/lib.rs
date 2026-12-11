@@ -30,6 +30,21 @@ pub struct Capabilities {
     pub notifications: bool,
     pub audio_capture: bool,
     pub battery_status: bool,
+    /// Companion data (SMS, calls, gallery, contacts) and the ring command.
+    /// A false flag means the matching Android permission was not granted —
+    /// the desktop shows a reason instead of an empty panel.
+    #[serde(default)]
+    pub messages: bool,
+    #[serde(default)]
+    pub calls: bool,
+    #[serde(default)]
+    pub media: bool,
+    #[serde(default)]
+    pub photos: bool,
+    #[serde(default)]
+    pub contacts: bool,
+    #[serde(default)]
+    pub ring: bool,
 }
 
 impl Capabilities {
@@ -46,6 +61,12 @@ impl Capabilities {
                 "notif" => c.notifications = true,
                 "audio" => c.audio_capture = true,
                 "batt" => c.battery_status = true,
+                "msg" => c.messages = true,
+                "calls" => c.calls = true,
+                "media" => c.media = true,
+                "photos" => c.photos = true,
+                "contacts" => c.contacts = true,
+                "ring" => c.ring = true,
                 _ => {}
             }
         }
@@ -78,6 +99,24 @@ impl Capabilities {
         }
         if self.battery_status {
             v.push("batt");
+        }
+        if self.messages {
+            v.push("msg");
+        }
+        if self.calls {
+            v.push("calls");
+        }
+        if self.media {
+            v.push("media");
+        }
+        if self.photos {
+            v.push("photos");
+        }
+        if self.contacts {
+            v.push("contacts");
+        }
+        if self.ring {
+            v.push("ring");
         }
         v.join(",")
     }
@@ -210,6 +249,80 @@ pub enum Command {
     /// Smart View parity: request the phone's launchable apps (for the
     /// Favorites picker). Phone replies with `Event::AppList`.
     ListApps,
+    /// Companion: latest SMS threads, newest first. → `Event::SmsThreads`.
+    SmsThreads,
+    /// Companion: messages of one thread, oldest → newest. → `Event::SmsMessages`.
+    SmsMessages {
+        thread_id: i64,
+        #[serde(default = "default_page")]
+        limit: u32,
+    },
+    /// Companion: send an SMS through the phone's default SIM.
+    /// → `Event::SmsSent` (delivery status is not tracked, only dispatch).
+    SmsSend {
+        address: String,
+        body: String,
+    },
+    /// Companion: recent call log entries. → `Event::CallLog`.
+    CallLog {
+        #[serde(default = "default_page")]
+        limit: u32,
+    },
+    /// Companion: dial/answer/hang up. `number` is required for `dial`.
+    CallAction {
+        action: CallAction,
+        #[serde(default)]
+        number: Option<String>,
+    },
+    /// Companion: current media session snapshot. → `Event::MediaState`.
+    MediaGet,
+    /// Companion: transport control of the active media session.
+    MediaControl {
+        action: MediaAction,
+    },
+    /// Companion: one page of gallery images, newest first. → `Event::Photos`.
+    PhotoList {
+        #[serde(default)]
+        offset: u32,
+        #[serde(default = "default_page")]
+        limit: u32,
+    },
+    /// Companion: image bytes (thumb by default). → `Event::PhotoData`.
+    PhotoFetch {
+        id: String,
+        #[serde(default)]
+        full: bool,
+    },
+    /// Companion: ring the phone at max volume for a few seconds.
+    Ring {
+        on: bool,
+    },
+    /// Companion: read-only device facts (model / wifi / bluetooth / ip).
+    DeviceInfo,
+}
+
+fn default_page() -> u32 {
+    50
+}
+
+/// Target of `Command::CallAction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallAction {
+    Dial,
+    Answer,
+    End,
+}
+
+/// Target of `Command::MediaControl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAction {
+    Toggle,
+    Play,
+    Pause,
+    Next,
+    Prev,
 }
 
 /// Events phone → desktop over the control link (JSON text frames).
@@ -268,6 +381,148 @@ pub enum Event {
     AppList {
         apps: Vec<AppEntry>,
     },
+    /// Companion: full SMS thread list.
+    SmsThreads {
+        items: Vec<SmsThread>,
+    },
+    /// Companion: messages of one thread.
+    SmsMessages {
+        thread_id: i64,
+        items: Vec<SmsMessage>,
+    },
+    /// Companion: a new inbound SMS arrived while linked.
+    SmsIncoming {
+        thread: SmsThread,
+        message: SmsMessage,
+    },
+    /// Companion: SMS dispatch result from `Command::SmsSend`.
+    SmsSent {
+        address: String,
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Companion: recent call log.
+    CallLog {
+        items: Vec<CallEntry>,
+    },
+    /// Companion: live call state pushed on every change.
+    CallState {
+        state: String,
+        #[serde(default)]
+        number: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// Companion: media session snapshot.
+    MediaState {
+        playing: bool,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        artist: String,
+        #[serde(default)]
+        album: String,
+        #[serde(default)]
+        app: String,
+        #[serde(default)]
+        position: u64,
+        #[serde(default)]
+        duration: u64,
+    },
+    /// Companion: gallery page.
+    Photos {
+        items: Vec<PhotoItem>,
+        total: u32,
+    },
+    /// Companion: image bytes as base64 (thumb, or original when `full`).
+    PhotoData {
+        id: String,
+        full: bool,
+        #[serde(default)]
+        mime: String,
+        #[serde(default)]
+        data_b64: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Companion: ring state echo (so the desktop can release the button).
+    RingState {
+        on: bool,
+    },
+    /// Companion: read-only device facts.
+    DeviceInfo {
+        #[serde(default)]
+        model: String,
+        #[serde(default)]
+        wifi: String,
+        #[serde(default)]
+        bt: String,
+        #[serde(default)]
+        ip: String,
+    },
+}
+
+/// One SMS conversation (the phone's `sms` provider thread).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmsThread {
+    pub id: i64,
+    /// Raw address; may be a short code.
+    pub address: String,
+    /// Contact display name when resolvable, else empty.
+    #[serde(default)]
+    pub name: String,
+    pub snippet: String,
+    /// Epoch ms of the newest message in the thread.
+    pub ts: i64,
+    #[serde(default)]
+    pub unread: u32,
+}
+
+/// One SMS message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmsMessage {
+    pub id: i64,
+    pub address: String,
+    #[serde(default)]
+    pub name: String,
+    pub body: String,
+    pub ts: i64,
+    /// True for sent messages, false for received.
+    pub outgoing: bool,
+}
+
+/// One call log row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallEntry {
+    pub id: i64,
+    pub number: String,
+    #[serde(default)]
+    pub name: String,
+    pub ts: i64,
+    /// `in` | `out` | `missed` | `rejected` | `blocked` | `voicemail`.
+    pub kind: String,
+    /// Call duration in seconds (0 for missed).
+    #[serde(default)]
+    pub duration: u64,
+}
+
+/// One gallery image (metadata only; bytes come from `PhotoData`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoItem {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub ts: i64,
 }
 
 /// Smart View parity: one entry in the phone's app list.
@@ -543,5 +798,161 @@ mod tests {
 
         // An unknown tag must fail cleanly, not panic.
         assert!(serde_json::from_str::<Command>(r#"{"t":"nope"}"#).is_err());
+    }
+
+    #[test]
+    fn companion_capabilities_are_additive() {
+        let caps = Capabilities::from_txt("msg,calls,media,photos,contacts,ring");
+        assert!(caps.messages && caps.calls && caps.media);
+        assert!(caps.photos && caps.contacts && caps.ring);
+        // Old phones send none of the new keys; unknown keys are ignored.
+        let old = Capabilities::from_txt("screen,audio,legacy_key");
+        assert!(old.screen_capture && old.audio_capture);
+        assert!(!old.messages);
+        assert_eq!(
+            caps.to_txt(),
+            "msg,calls,media,photos,contacts,ring"
+        );
+    }
+
+    #[test]
+    fn companion_commands_roundtrip() {
+        let cases = [
+            Command::SmsThreads,
+            Command::SmsMessages {
+                thread_id: 42,
+                limit: 20,
+            },
+            Command::SmsSend {
+                address: "+15551234".into(),
+                body: "salam".into(),
+            },
+            Command::CallLog { limit: 10 },
+            Command::CallAction {
+                action: CallAction::Answer,
+                number: None,
+            },
+            Command::MediaGet,
+            Command::MediaControl {
+                action: MediaAction::Next,
+            },
+            Command::PhotoList {
+                offset: 60,
+                limit: 30,
+            },
+            Command::PhotoFetch {
+                id: "123".into(),
+                full: true,
+            },
+            Command::Ring { on: true },
+            Command::DeviceInfo,
+        ];
+        for cmd in cases {
+            let json = serde_json::to_string(&cmd).unwrap();
+            let back: Command = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                serde_json::to_string(&back).unwrap(),
+                json,
+                "roundtrip drift for {json}"
+            );
+        }
+        // Defaults keep minimal payloads valid (desktop sending only the knob).
+        let back: Command = serde_json::from_str(r#"{"t":"sms_messages","d":{"thread_id":7}}"#).unwrap();
+        assert!(matches!(back, Command::SmsMessages { thread_id: 7, limit: 50 }));
+        let back: Command = serde_json::from_str(r#"{"t":"photo_fetch","d":{"id":"9"}}"#).unwrap();
+        assert!(matches!(back, Command::PhotoFetch { full: false, .. }));
+    }
+
+    #[test]
+    fn companion_events_roundtrip() {
+        let thread = SmsThread {
+            id: 3,
+            address: "+1555".into(),
+            name: "Sara".into(),
+            snippet: "hi".into(),
+            ts: 1_700_000_000_000,
+            unread: 2,
+        };
+        let msg = SmsMessage {
+            id: 9,
+            address: "+1555".into(),
+            name: "Sara".into(),
+            body: "hi".into(),
+            ts: 1_700_000_000_000,
+            outgoing: false,
+        };
+        let events = [
+            Event::SmsThreads {
+                items: vec![thread.clone()],
+            },
+            Event::SmsMessages {
+                thread_id: 3,
+                items: vec![msg.clone()],
+            },
+            Event::SmsIncoming {
+                thread,
+                message: msg,
+            },
+            Event::SmsSent {
+                address: "+1555".into(),
+                ok: false,
+                error: Some("no sim".into()),
+            },
+            Event::CallLog {
+                items: vec![CallEntry {
+                    id: 1,
+                    number: "+1555".into(),
+                    name: "Sara".into(),
+                    ts: 1_700_000_000_000,
+                    kind: "missed".into(),
+                    duration: 0,
+                }],
+            },
+            Event::CallState {
+                state: "ringing".into(),
+                number: "+1555".into(),
+                name: "Sara".into(),
+            },
+            Event::MediaState {
+                playing: true,
+                title: "Song".into(),
+                artist: "Band".into(),
+                album: "LP".into(),
+                app: "Spotify".into(),
+                position: 12_000,
+                duration: 200_000,
+            },
+            Event::Photos {
+                items: vec![PhotoItem {
+                    id: "1".into(),
+                    name: "IMG_1.jpg".into(),
+                    mime: "image/jpeg".into(),
+                    size: 42,
+                    width: 4000,
+                    height: 3000,
+                    ts: 1_700_000_000_000,
+                }],
+                total: 1,
+            },
+            Event::PhotoData {
+                id: "1".into(),
+                full: false,
+                mime: "image/jpeg".into(),
+                data_b64: "AAAA".into(),
+                error: None,
+            },
+            Event::RingState { on: true },
+            Event::DeviceInfo {
+                model: "Pixel".into(),
+                wifi: "home".into(),
+                bt: "Lynko".into(),
+                ip: "10.0.0.2".into(),
+            },
+        ];
+        for ev in events {
+            let json = serde_json::to_string(&ev).unwrap();
+            let back: Event = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
     }
 }

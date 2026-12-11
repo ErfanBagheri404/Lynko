@@ -1,0 +1,52 @@
+package com.lynko.app
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.net.Uri
+import android.provider.Settings
+
+/** Find-my-phone ring (PR #21). Loops the default ringtone at max ring volume
+ *  until told to stop; restores the previous volume either way.
+ */
+object DevRing {
+    private var player: MediaPlayer? = null
+    private var savedVolume = -1
+
+    fun set(ctx: Context, on: Boolean) {
+        if (on) {
+            if (player != null) return
+            val am = ctx.getSystemService(AudioManager::class.java) ?: return
+            savedVolume = am.getStreamVolume(AudioManager.STREAM_RING)
+            val uri: Uri = Settings.System.DEFAULT_RINGTONE_URI
+            try {
+                am.setStreamVolume(AudioManager.STREAM_RING, am.getStreamMaxVolume(AudioManager.STREAM_RING), 0)
+                player = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    setDataSource(ctx, uri)
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+            } catch (_: Exception) {
+                stop(ctx)
+            }
+        } else stop(ctx)
+    }
+
+    fun stop(ctx: Context) {
+        player?.let { try { it.stop() } catch (_: Exception) {} ; it.release() }
+        player = null
+        if (savedVolume >= 0) {
+            ctx.getSystemService(AudioManager::class.java)
+                ?.setStreamVolume(AudioManager.STREAM_RING, savedVolume, 0)
+            savedVolume = -1
+        }
+    }
+}

@@ -10,9 +10,9 @@
 
 use futures_util::{SinkExt, StreamExt};
 use lynko_core::{
-    decode_frame, encode_audio, encode_chunk, Capabilities, Command, DecodedFrame, Event,
-    PairRequest,
-    PairResponse, PAIR_PORT, PROTOCOL_VERSION, SERVICE_TYPE,
+    decode_frame, encode_audio, encode_chunk, CallAction, CallEntry, Capabilities, Command,
+    DecodedFrame, Event, PairRequest, PairResponse, PhotoItem, SmsMessage, SmsThread,
+    PAIR_PORT, PROTOCOL_VERSION, SERVICE_TYPE,
 };
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use std::collections::HashMap;
@@ -32,6 +32,12 @@ fn sim_caps() -> Capabilities {
         notifications: true,
         audio_capture: true,
         battery_status: true,
+        messages: true,
+        calls: true,
+        media: true,
+        photos: true,
+        contacts: true,
+        ring: true,
     }
 }
 
@@ -432,6 +438,67 @@ async fn handle_command(
             println!("sim: LAUNCHAPP {package}");
             Some(Event::Log { msg: format!("launched {package}") })
         }
+        Command::SmsThreads => Some(Event::SmsThreads { items: sim_threads() }),
+        Command::SmsMessages { thread_id, limit } => Some(Event::SmsMessages {
+            thread_id,
+            items: sim_messages(thread_id, limit as usize),
+        }),
+        Command::SmsSend { address, body } => {
+            println!("sim: SMS -> {address} ({} chars)", body.len());
+            Some(Event::SmsSent { address, ok: true, error: None })
+        }
+        Command::CallLog { limit } => Some(Event::CallLog {
+            items: sim_calls().into_iter().take(limit as usize).collect(),
+        }),
+        Command::CallAction { action, number } => {
+            let (name, num) = match action {
+                CallAction::Dial => ("dial", number.unwrap_or_default()),
+                CallAction::Answer => ("answer", String::new()),
+                CallAction::End => ("end", String::new()),
+            };
+            println!("sim: CALL {name} {num}");
+            Some(Event::CallState {
+                state: if action == CallAction::End { "idle" } else { "offhook" }.into(),
+                number: num,
+                name: match action {
+                    CallAction::Answer => "Sara".into(),
+                    _ => String::new(),
+                },
+            })
+        }
+        Command::MediaGet => Some(sim_media()),
+        Command::MediaControl { action } => {
+            println!("sim: MEDIA {action:?}");
+            Some(sim_media())
+        }
+        Command::PhotoList { offset, limit } => {
+            let items = sim_photos();
+            let total = items.len() as u32;
+            Some(Event::Photos {
+                items: items.into_iter().skip(offset as usize).take(limit as usize).collect(),
+                total,
+            })
+        }
+        Command::PhotoFetch { id, full } => Some(Event::PhotoData {
+            id,
+            full,
+            mime: "image/jpeg".into(),
+            data_b64: {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD.encode(render_frame(7))
+            },
+            error: None,
+        }),
+        Command::Ring { on } => {
+            println!("sim: RING {on}");
+            Some(Event::RingState { on })
+        }
+        Command::DeviceInfo => Some(Event::DeviceInfo {
+            model: "Pixel Sim".into(),
+            wifi: "sim-net".into(),
+            bt: "Lynko Sim".into(),
+            ip: "10.0.0.2".into(),
+        }),
     }
     // encode_chunk is exercised by the desktop sender; sim just decodes.
     // (referenced so the import stays honest in this file)
@@ -439,6 +506,88 @@ async fn handle_command(
         let _ = encode_chunk;
         e
     })
+}
+
+fn sim_threads() -> Vec<SmsThread> {
+    let now = 1_766_000_000_000i64;
+    vec![
+        SmsThread {
+            id: 1,
+            address: "+15550100".into(),
+            name: "Sara".into(),
+            snippet: "see you at 8".into(),
+            ts: now,
+            unread: 2,
+        },
+        SmsThread {
+            id: 2,
+            address: "+15550200".into(),
+            name: "Delivery".into(),
+            snippet: "Your parcel is on the way".into(),
+            ts: now - 3_600_000,
+            unread: 0,
+        },
+        SmsThread {
+            id: 3,
+            address: "7010".into(),
+            name: String::new(),
+            snippet: "Code: 55231".into(),
+            ts: now - 86_400_000,
+            unread: 0,
+        },
+    ]
+}
+
+fn sim_messages(thread_id: i64, limit: usize) -> Vec<SmsMessage> {
+    let now = 1_766_000_000_000i64;
+    let address = if thread_id == 2 { "+15550200" } else { "+15550100" };
+    (0..6)
+        .map(|i| SmsMessage {
+            id: thread_id * 100 + i,
+            address: address.into(),
+            name: if thread_id == 1 { "Sara".into() } else { String::new() },
+            body: format!("message {i} in thread {thread_id}"),
+            ts: now - (6 - i as i64) * 600_000,
+            outgoing: i % 2 == 1,
+        })
+        .skip(6usize.saturating_sub(limit))
+        .collect()
+}
+
+fn sim_calls() -> Vec<CallEntry> {
+    let now = 1_766_000_000_000i64;
+    vec![
+        CallEntry { id: 1, number: "+15550100".into(), name: "Sara".into(), ts: now, kind: "missed".into(), duration: 0 },
+        CallEntry { id: 2, number: "+15550200".into(), name: "Delivery".into(), ts: now - 7_200_000, kind: "out".into(), duration: 42 },
+        CallEntry { id: 3, number: "+15550100".into(), name: "Sara".into(), ts: now - 90_000_000, kind: "in".into(), duration: 183 },
+    ]
+}
+
+fn sim_media() -> Event {
+    Event::MediaState {
+        playing: true,
+        title: "Nights".into(),
+        artist: "Sim Band".into(),
+        album: "Test LP".into(),
+        app: "Lynko Player".into(),
+        position: 42_000,
+        duration: 214_000,
+    }
+}
+
+fn sim_photos() -> Vec<PhotoItem> {
+    let now = 1_766_000_000_000i64;
+    (0..6)
+        .map(|i| PhotoItem {
+            id: format!("sim-{i}"),
+            name: format!("IMG_{i}.jpg"),
+            mime: "image/jpeg".into(),
+            size: 12_000,
+            width: 108,
+            height: 240,
+            ts: now - i as i64 * 60_000,
+        })
+        .collect()
 }
 
 /// Generate a 108×240 JPEG test pattern that shifts hue per frame.

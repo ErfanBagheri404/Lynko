@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Lang, LANGS, t as tr } from "./locales";
 import {
   IconAudio, IconBack, IconBattery, IconBell, IconBellOff, IconCamera, IconClip,
-  IconDevices, IconExpand, IconFiles, IconHome, IconNotes, IconPin, IconPlay,
+  IconDevices, IconExpand, IconFiles, IconHome, IconMessages, IconNotes, IconPin, IconPlay,
   IconRecents, IconRotate, IconScreen, IconSettings, IconStop, Mark,
 } from "./icons";
 import QRCode from "qrcode";
@@ -11,6 +11,7 @@ import {usePreferences, readPreferences, useTransfers, useHotkeys, type Preferen
 import {mapKey} from './enhancements/keyboard.mjs';
 import {filterNotification, isAppSuppressed} from './enhancements/logic.mjs';
 import {HealthPanel, FeatureControls, PrivacyControls} from './enhancements/Panels';
+import {PhoneView} from './enhancements/PhoneView';
 import {UpdatePrompt, UpdateSection} from './enhancements/Update';
 import {QualitySection, presetDims} from './enhancements/Quality';
 import {text as extra, type EnhancementKey} from './enhancements/strings';
@@ -115,7 +116,7 @@ interface NoteItem {
   notifId?: number;
 }
 
-type View = "devices" | "screen" | "files" | "notifications" | "health" | "settings";
+type View = "devices" | "screen" | "files" | "phone" | "notifications" | "health" | "settings";
 
 /* ------------------------------------------------------------------ */
 /* toast system                                                         */
@@ -631,6 +632,7 @@ function Shell(props: ShellProps) {
         <NavItem view={view} setView={setView} id="screen" label={T("nav_screen")} Icon={IconScreen} />
         <NavItem view={view} setView={setView} id="files" label={T("nav_files")} Icon={IconFiles} />
         <NavItem view={view} setView={setView} id="notifications" label={T("nav_notifications")} Icon={IconNotes} badge={notes.length} />
+        <NavItem view={view} setView={setView} id="phone" label={extra(lang,"phoneNav")} Icon={IconMessages} />
         <NavItem view={view} setView={setView} id="health" label={extra(lang,"health")} Icon={IconBattery} />
         <div className="rail-spacer" />
         <NavItem view={view} setView={setView} id="settings" label={T("nav_settings")} Icon={IconSettings} />
@@ -656,6 +658,7 @@ function Shell(props: ShellProps) {
             {view === "devices" && <DevicesView {...props} />}
             {view === "screen" && <ScreenView {...props} />}
             {view === "files" && <FilesView {...props} />}
+            {view === "phone" && <div className="view"><PhoneView lang={lang} connected={link.connected} invoke={api.invoke} on={api.on} toast={props.toast} /></div>}
             {view === "notifications" && <NotificationsView {...props} />}
             {view === "settings" && <SettingsView {...props} />}
           </>
