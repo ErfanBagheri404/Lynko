@@ -809,10 +809,7 @@ mod tests {
         let old = Capabilities::from_txt("screen,audio,legacy_key");
         assert!(old.screen_capture && old.audio_capture);
         assert!(!old.messages);
-        assert_eq!(
-            caps.to_txt(),
-            "msg,calls,media,photos,contacts,ring"
-        );
+        assert_eq!(caps.to_txt(), "msg,calls,media,photos,contacts,ring");
     }
 
     #[test]
@@ -857,8 +854,15 @@ mod tests {
             );
         }
         // Defaults keep minimal payloads valid (desktop sending only the knob).
-        let back: Command = serde_json::from_str(r#"{"t":"sms_messages","d":{"thread_id":7}}"#).unwrap();
-        assert!(matches!(back, Command::SmsMessages { thread_id: 7, limit: 50 }));
+        let back: Command =
+            serde_json::from_str(r#"{"t":"sms_messages","d":{"thread_id":7}}"#).unwrap();
+        assert!(matches!(
+            back,
+            Command::SmsMessages {
+                thread_id: 7,
+                limit: 50
+            }
+        ));
         let back: Command = serde_json::from_str(r#"{"t":"photo_fetch","d":{"id":"9"}}"#).unwrap();
         assert!(matches!(back, Command::PhotoFetch { full: false, .. }));
     }
