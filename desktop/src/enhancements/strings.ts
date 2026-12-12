@@ -22,7 +22,12 @@ const en = {
  shareHistory:'History', shareOpenFolder:'Open folder', shareDeleteHistory:'Delete history', shareEmptyHistory:'The history is empty.', sharePickRecipient:'Choose the phone to receive your files', shareSendingTo:'To: {name}',
  shareTarget:'Sending to', shareTargetNone:'No phone linked', shareConnected:'Connected',
  shareSameWifi:'Ensure the phone is on the same Wi-Fi network.', shareTroubleshoot:'Troubleshoot',
-};
+   phoneNav:'Phone', phoneOffline:'Phone is not connected', phoneNoGrant:'This phone has not granted that permission', phoneNotConnected:'Connect a phone to use these tools.',
+   phoneMessages:'Messages', phoneCalls:'Calls', phoneMedia:'Media', phonePhotos:'Photos', phoneBack:'Back', phoneThreadEmpty:'No conversations yet.', phoneMsgEmpty:'No messages in this thread.', phoneCompose:'Write a message', phoneSend:'Send',
+   phoneCallEmpty:'No recent calls.', phoneMediaEmpty:'Nothing is playing on the phone.', phonePhotoEmpty:'No photos in the camera folder.', phoneMore:'Load more', phoneSave:'Save', phoneClose:'Close',
+   phoneKindIncoming:'Incoming', phoneKindOutgoing:'Outgoing', phoneKindMissed:'Missed', phoneKindRejected:'Rejected', phoneKindVoicemail:'Voicemail',
+   phoneRing:'Ring the phone', phoneRingStop:'Stop ringing', phoneCall:'Call', phonePlay:'Play', phonePause:'Pause', phoneNext:'Next', phonePrev:'Previous',
+ };
 const fa: Record<keyof typeof en,string> = {
  health:'سلامت اتصال', unknown:'گزارش نشده', disconnected:'قطع اتصال', unavailable:'گوشی پشتیبانی نمی‌کند', idle:'ضبط متوقف است', waiting:'هنوز فریمی نرسیده', stalled:'بیش از ۵ ثانیه بدون فریم', live:'در حال دریافت فریم', locked:'صفحه گوشی خاموش یا قفل است',
  lastFrame:'آخرین فریم دریافتی', never:'در این نشست دریافت نشده', control:'سرویس ورودی گوشی', ready:'آماده', needsControl:'Lynko را در تنظیمات دسترس‌پذیری گوشی فعال کنید', refresh:'تازه‌سازی وضعیت گوشی', healthHint:'زمان فریم از تصاویر LV1 دریافتی است، نه پیام اتصال. صفحه ثابت یا قفل‌شده ممکن است بدون قطع اتصال به‌روز نشود.',
@@ -46,7 +51,12 @@ const fa: Record<keyof typeof en,string> = {
  shareHistory:'تاریخچه', shareOpenFolder:'باز کردن پوشه', shareDeleteHistory:'پاک کردن تاریخچه', shareEmptyHistory:'تاریخچه خالی است.', sharePickRecipient:'برای ارسال، ابتدا گوشی گیرنده را انتخاب کنید', shareSendingTo:'گیرنده: {name}',
  shareTarget:'ارسال به', shareTargetNone:'هیچ گوشی‌ای متصل نیست', shareConnected:'متصل',
  shareSameWifi:'مطمئن شوید گوشی روی همان شبکه وای‌فای است.', shareTroubleshoot:'عیب‌یابی',
-};
+   phoneNav:'گوشی', phoneOffline:'گوشی متصل نیست', phoneNoGrant:'این گوشی این مجوز را نداده است', phoneNotConnected:'برای استفاده از این ابزارها یک گوشی متصل کنید.',
+   phoneMessages:'پیام‌ها', phoneCalls:'تماس‌ها', phoneMedia:'رسانه', phonePhotos:'عکس‌ها', phoneBack:'بازگشت', phoneThreadEmpty:'هنوز گفتگویی نیست.', phoneMsgEmpty:'پیامی در این گفتگو نیست.', phoneCompose:'نوشتن پیام', phoneSend:'ارسال',
+   phoneCallEmpty:'تماس اخیری نیست.', phoneMediaEmpty:'چیزی روی گوشی در حال پخش نیست.', phonePhotoEmpty:'عکسی در پوشه دوربین نیست.', phoneMore:'بیشتر', phoneSave:'ذخیره', phoneClose:'بستن',
+   phoneKindIncoming:'ورودی', phoneKindOutgoing:'خروجی', phoneKindMissed:'بی‌پاسخ', phoneKindRejected:'رد شده', phoneKindVoicemail:'پیام صوتی',
+   phoneRing:'زنگ زدن به گوشی', phoneRingStop:'قطع زنگ', phoneCall:'تماس', phonePlay:'پخش', phonePause:'توقف', phoneNext:'بعدی', phonePrev:'قبلی',
+ };
 const zh: Record<keyof typeof en,string> = {
   health:'连接状态', unknown:'未报告', disconnected:'已断开', unavailable:'手机不支持', idle:'采集已停止', waiting:'尚未收到画面', stalled:'超过 5 秒没有画面', live:'正在接收画面', locked:'手机屏幕关闭或已锁定',
   lastFrame:'上次收到画面', never:'本次会话无', control:'手机输入服务', ready:'就绪', needsControl:'请在手机的辅助功能设置中启用 Lynko', refresh:'刷新手机状态', healthHint:'画面时间来自收到的 LV1 图像，而非连接心跳。画面静止或锁屏时可能停止更新，但连接不会中断。', trust:'桌面端功能控制', trustHint:'这些选项只作用于桌面界面，不涉及手机权限或安全隔离。配对会记住设备；HTTP 和 WebSocket 流量未加密。请使用可信网络。',
@@ -61,6 +71,11 @@ const zh: Record<keyof typeof en,string> = {
   qualityDesc:'无需重启采集即可生效。网络繁忙时，手机仍会自动降低质量。', q_eco:'省电', q_balanced:'均衡', q_sharp:'清晰', q_native:'原始', shareOfferTitle:'{alias} 想向你发送 {n} 个文件', shareSaveHint:'文件会保存到“下载”文件夹，同名文件不会被覆盖。', shareDecline:'拒绝', shareAccept:'接受',
   shareClose:'关闭', shareReceiving:'正在接收文件', shareFiles:'文件：{curr} / {total}', shareSize:'大小：{curr} / {total}', shareSpeed:'速度：{speed}/秒', shareWaiting:'等待对方响应…', shareFinished:'已完成', shareFinishedError:'完成但有错误', shareCanceled:'已由发送方取消',
   shareQ:'队列', shareSkip:'已跳过', shareErr:'错误', shareDone:'完成', shareSending:'发送中', shareHistory:'历史记录', shareOpenFolder:'打开文件夹', shareDeleteHistory:'删除历史记录', shareEmptyHistory:'历史记录为空。',
+  phoneNav:'手机', phoneOffline:'手机未连接', phoneNoGrant:'该手机未授予此权限', phoneNotConnected:'连接手机后使用这些工具。',
+  phoneMessages:'短信', phoneCalls:'通话', phoneMedia:'媒体', phonePhotos:'照片', phoneBack:'返回', phoneThreadEmpty:'还没有会话。', phoneMsgEmpty:'此会话没有消息。', phoneCompose:'输入消息', phoneSend:'发送',
+  phoneCallEmpty:'没有最近通话。', phoneMediaEmpty:'手机上当前没有播放内容。', phonePhotoEmpty:'相机文件夹里没有照片。', phoneMore:'加载更多', phoneSave:'保存', phoneClose:'关闭',
+  phoneKindIncoming:'来电', phoneKindOutgoing:'去电', phoneKindMissed:'未接', phoneKindRejected:'已拒绝', phoneKindVoicemail:'语音留言',
+  phoneRing:'让手机响铃提示', phoneRingStop:'停止提示', phoneCall:'拨打', phonePlay:'播放', phonePause:'暂停', phoneNext:'下一个', phonePrev:'上一个',
   sharePickRecipient:'选择接收文件的手机', shareSendingTo:'接收方：{name}', shareTarget:'发送至', shareTargetNone:'未连接手机', shareConnected:'已连接', shareSameWifi:'请确认手机连接到同一 Wi-Fi 网络。', shareTroubleshoot:'疑难解答',
 };
 export type EnhancementKey = keyof typeof en;

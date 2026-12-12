@@ -391,6 +391,23 @@ class MainActivity : AppCompatActivity() {
         ) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
         }
+        // Companion tab grants (SMS, call log, photos). Requested together so
+        // the user sees one sheet; every one is optional — denied features just
+        // report empty data instead of crashing the link.
+        val companion = buildList {
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.SEND_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.READ_CALL_LOG)
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.READ_CONTACTS)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.READ_MEDIA_IMAGES)
+            else @Suppress("DEPRECATION") add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (companion.isNotEmpty())
+            ActivityCompat.requestPermissions(this, companion.toTypedArray(), 103)
         // MediaProjection consent must precede the FGS of that type (API 34+)
         statusTitle.text = Loc.t("phone", "consent_wait")
         statusSub.text = Loc.t("phone", "consent_wait_sub")

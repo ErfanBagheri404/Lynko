@@ -8,7 +8,7 @@ mod transfer_receive;
 
 use futures_util::{SinkExt, StreamExt};
 use lynko_core::{
-    Capabilities, Command, Event, PairRequest, PairResponse,
+    CallAction, Capabilities, Command, Event, MediaAction, PairRequest, PairResponse,
     LINK_PORT, PAIR_PORT, PROTOCOL_VERSION, SERVICE_TYPE,
 };
 /// HTTP port of the phone's LocalSend v2.2 transfer server.
@@ -755,6 +755,107 @@ fn request_app_list(state: State<'_, LynkoState>) -> Result<(), String> {
 #[tauri::command]
 fn launch_app(state: State<'_, LynkoState>, package: String) -> Result<(), String> {
     send_cmd(&state, &Command::LaunchApp { package })
+}
+
+#[tauri::command]
+fn sms_threads(state: State<'_, LynkoState>) -> Result<(), String> {
+    send_cmd(&state, &Command::SmsThreads)
+}
+
+#[tauri::command]
+fn sms_messages(state: State<'_, LynkoState>, threadId: i64, limit: Option<u32>) -> Result<(), String> {
+    send_cmd(&state, &Command::SmsMessages { thread_id: threadId, limit: limit.unwrap_or(50) })
+}
+
+#[tauri::command]
+fn sms_send(state: State<'_, LynkoState>, address: String, body: String) -> Result<(), String> {
+    send_cmd(&state, &Command::SmsSend { address, body })
+}
+
+#[tauri::command]
+fn call_log(state: State<'_, LynkoState>, limit: Option<u32>) -> Result<(), String> {
+    send_cmd(&state, &Command::CallLog { limit: limit.unwrap_or(50) })
+}
+
+/// `action` is `dial` | `answer` | `end`.
+#[tauri::command]
+fn call_action(state: State<'_, LynkoState>, action: String, number: Option<String>) -> Result<(), String> {
+    let action = match action.as_str() {
+        "dial" => CallAction::Dial,
+        "answer" => CallAction::Answer,
+        "end" => CallAction::End,
+        _ => return Err(format!("unknown call action: {action}")),
+    };
+    send_cmd(&state, &Command::CallAction { action, number })
+}
+
+#[tauri::command]
+fn media_get(state: State<'_, LynkoState>) -> Result<(), String> {
+    send_cmd(&state, &Command::MediaGet)
+}
+
+/// `action` is `toggle` | `play` | `pause` | `next` | `prev`.
+#[tauri::command]
+fn media_control(state: State<'_, LynkoState>, action: String) -> Result<(), String> {
+    let action = match action.as_str() {
+        "toggle" => MediaAction::Toggle,
+        "play" => MediaAction::Play,
+        "pause" => MediaAction::Pause,
+        "next" => MediaAction::Next,
+        "prev" => MediaAction::Prev,
+        _ => return Err(format!("unknown media action: {action}")),
+    };
+    send_cmd(&state, &Command::MediaControl { action })
+}
+
+#[tauri::command]
+fn photo_list(state: State<'_, LynkoState>, offset: Option<u32>, limit: Option<u32>) -> Result<(), String> {
+    send_cmd(&state, &Command::PhotoList { offset: offset.unwrap_or(0), limit: limit.unwrap_or(60) })
+}
+
+#[tauri::command]
+fn photo_fetch(state: State<'_, LynkoState>, id: String, full: Option<bool>) -> Result<(), String> {
+    send_cmd(&state, &Command::PhotoFetch { id, full: full.unwrap_or(false) })
+}
+
+#[tauri::command]
+fn ring_phone(state: State<'_, LynkoState>, on: bool) -> Result<(), String> {
+    send_cmd(&state, &Command::Ring { on })
+}
+
+#[tauri::command]
+fn device_info(state: State<'_, LynkoState>) -> Result<(), String> {
+    send_cmd(&state, &Command::DeviceInfo)
+}
+
+/// Save phone-provided image bytes (base64) into Pictures/Lynko.
+/// The name comes from the phone, so it is reduced to a safe basename here.
+#[tauri::command]
+fn save_photo(app: AppHandle, name: String, dataB64: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(dataB64)
+        .map_err(|e| format!("bad image data: {e}"))?;
+    let safe: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let name = if safe.is_empty() || safe.starts_with('.') { "photo.jpg".to_string() } else { safe };
+    let dir = app.path().picture_dir().map_err(|e| e.to_string())?.join("Lynko");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut path = dir.join(&name);
+    // Never overwrite: append a counter when the name is taken.
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s.to_string(), format!(".{e}")),
+        None => (name.clone(), String::new()),
+    };
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}{ext}"));
+        n += 1;
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// Samsung Flow parity: "Screen capture" in the Smart View bar. Writes the
@@ -2474,6 +2575,18 @@ fn main() {
             set_dnd,
             request_app_list,
             launch_app,
+            sms_threads,
+            sms_messages,
+            sms_send,
+            call_log,
+            call_action,
+            media_get,
+            media_control,
+            photo_list,
+            photo_fetch,
+            ring_phone,
+            device_info,
+            save_photo,
             capture_screenshot,
             preflight::preflight_state,
             preflight::set_firewall,
