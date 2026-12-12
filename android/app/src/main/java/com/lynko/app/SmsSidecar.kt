@@ -13,10 +13,9 @@ import org.json.JSONObject
 /** SMS over the control link (Companion, PR #21).
  *
  *  Read paths go straight to the `sms` provider. Sending uses the default SIM
- *  through SmsManager. No contact lookup: threading a display name per address
- *  needs READ_CONTACTS plus a PhoneLookup per thread; the desktop already shows
- *  the raw number, so `name` stays empty. ponytail: add PhoneLookup if the UI
- *  ever needs contact names.
+ *  through SmsManager. Opening a thread marks its inbox rows read, like the
+ *  system messaging app. Display names come from ContactNames (``""`` when the
+ *  number is unknown or READ_CONTACTS is denied; the desktop then shows it raw).
  */
 object SmsSidecar {
     private var rx: BroadcastReceiver? = null
@@ -58,12 +57,24 @@ object SmsSidecar {
                 val msg = JSONObject()
                     .put("id", c.getLong(0))
                     .put("address", c.getString(1) ?: "")
-                    .put("name", "")
+                    .put("name", ContactNames.of(ctx, c.getString(1) ?: ""))
                     .put("body", c.getString(2) ?: "")
                     .put("ts", c.getLong(3))
                     .put("outgoing", isOutgoing(c.getInt(4)))
                 out.put(msg)
             }
+        }
+        // Best effort: only the default SMS app may write the provider. A
+        // failed update leaves the badge on the desktop, which mirrors the
+        // clear locally when a thread is opened.
+        try {
+            ctx.contentResolver.update(
+                Telephony.Sms.CONTENT_URI,
+                android.content.ContentValues().apply { put(Telephony.Sms.READ, 1) },
+                "${Telephony.Sms.THREAD_ID}=? AND ${Telephony.Sms.READ}=0",
+                arrayOf(threadId.toString()),
+            )
+        } catch (_: Exception) {
         }
         // Reverse into ascending order without a second query.
         val asc = JSONArray()
@@ -91,7 +102,7 @@ object SmsSidecar {
         JSONObject()
             .put("id", id)
             .put("address", address)
-            .put("name", "")
+            .put("name", ContactNames.of(ctx, address))
             .put("snippet", snippet)
             .put("ts", ts)
             .put("unread", unreadCount(ctx, id))
@@ -144,14 +155,14 @@ object SmsSidecar {
         val msg = JSONObject()
             .put("id", ts) // provider id is only assigned once the inbox write lands
             .put("address", address)
-            .put("name", "")
+            .put("name", ContactNames.of(ctx, address))
             .put("body", body)
             .put("ts", ts)
             .put("outgoing", false)
         val thread = JSONObject()
             .put("id", threadId)
             .put("address", address)
-            .put("name", "")
+            .put("name", ContactNames.of(ctx, address))
             .put("snippet", body)
             .put("ts", ts)
             .put("unread", 1)

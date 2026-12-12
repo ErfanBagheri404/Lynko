@@ -51,6 +51,7 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   const [big, setBig] = useState<{ id: string; url: string } | null>(null);
   const [ringing, setRinging] = useState(false);
   const [callState, setCallState] = useState<{ state: string; name: string; number: string } | null>(null);
+  const [facts, setFacts] = useState<{ model: string; wifi: string; ip: string } | null>(null);
   const threadId = useRef<number | null>(null);
   const photoFrom = useRef(0);
   const asked = useRef<Set<string>>(new Set());
@@ -97,6 +98,10 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
           break;
         }
         case 'ring_state': setRinging(d.on === true); break;
+        /* One-shot answer to device_info: fills the header line while idle. */
+        case 'device_info':
+          setFacts({ model: String(d.model ?? ''), wifi: String(d.wifi ?? ''), ip: String(d.ip ?? '') });
+          break;
       }
     }).then((u) => { if (live) unsubs.push(u); else u(); });
     return () => { live = false; unsubs.forEach((u) => u()); };
@@ -114,6 +119,7 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
       asked.current.add(key);
       void invoke(cmd, args).catch(() => asked.current.delete(key));
     };
+    ask('facts', 'device_info');
     if (tab === 'messages') ask('threads', 'sms_threads');
     if (tab === 'calls') ask('calls', 'call_log', { limit: 50 });
     if (tab === 'media') ask('media', 'media_get');
@@ -260,7 +266,10 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
     <div className="view">
       <div className="pagehead">
         <h1>{t(lang, 'phone')}</h1>
-        <p className="sub">{callState ? `${callState.state} · ${callState.name || callState.number}` : connected ? '' : t(lang, 'offline')}</p>
+        <p className="sub">{callState
+          ? `${callState.state} · ${callState.name || callState.number}`
+          : facts ? [facts.model, facts.wifi || facts.ip].filter(Boolean).join(' · ')
+          : connected ? '' : t(lang, 'offline')}</p>
       </div>
       <div className="row">
         <button className={ringing ? 'btn sm on' : 'btn sm'} disabled={!connected} onClick={() => ring(!ringing)}>{t(lang, ringing ? 'ringStop' : 'ring')}</button>
