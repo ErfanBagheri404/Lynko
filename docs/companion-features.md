@@ -21,8 +21,8 @@ Plus, outside the tabs:
 - **Ring my phone** button on the Phone header (and Devices view shortcut),
   max-volume ring for 10 s, stops on press again.
 - Contacts are resolved on the phone for SMS/call labels (no separate address
-  book sync), exposed as the `contacts` capability so the desktop can explain
-  missing names.
+  book sync). Names ride inside the `sms_*` and `call_log` payloads; a denied
+  READ_CONTACTS just leaves `name` empty and the desktop shows the number.
 - Existing **Do not disturb** and **launch app** stay where they are; this PR
   does not rework the mirror.
 
