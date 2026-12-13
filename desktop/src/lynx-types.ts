@@ -7,6 +7,12 @@ export interface Capabilities {
   notifications: boolean;
   audio_capture: boolean;
   battery_status: boolean;
+  /** Companion grants (PR #21); absent from older phones = unknown, not denied. */
+  messages?: boolean;
+  calls?: boolean;
+  photos?: boolean;
+  media?: boolean;
+  ring?: boolean;
 }
 
 export interface DeviceSummary {

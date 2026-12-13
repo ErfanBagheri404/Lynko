@@ -47,6 +47,13 @@ export const IconFiles = ic(
   </>
 );
 
+export const IconMessages = ic(
+  <>
+    <path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h12a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 18 17H8.5L4 20.5V6.5Z" />
+    <path d="M8 10h8M8 13h5" />
+  </>
+);
+
 export const IconNotes = ic(
   <>
     <path d="M6 9V4.5a1.5 1.5 0 0 1 1.5-1.5h9L21 7v12.5a1.5 1.5 0 0 1-1.5 1.5h-9" />
