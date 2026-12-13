@@ -53,11 +53,16 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [big, setBig] = useState<{ id: string; url: string } | null>(null);
   const [ringing, setRinging] = useState(false);
+  const [sending, setSending] = useState(false);
   const [callState, setCallState] = useState<{ state: string; name: string; number: string } | null>(null);
   const [facts, setFacts] = useState<{ model: string; wifi: string; ip: string } | null>(null);
   const threadId = useRef<number | null>(null);
   const photoFrom = useRef(0);
-  const lastSent = useRef('');
+  /* A failed send restores its body to the recipient it was addressed to,
+     never into whichever thread happens to be open when the error lands. */
+  const pending = useRef<Record<string, string>>({});
+  const drafts = useRef<Record<string, string>>({});
+  const openAddress = useRef('');
   const asked = useRef<Set<string>>(new Set());
   const askedThumbs = useRef<Set<string>>(new Set());
 
@@ -77,22 +82,34 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
           if (threadId.current === th.id) setMsgs((list) => [...list, d.message as Msg]);
           break;
         }
-        case 'sms_sent':
+        case 'sms_sent': {
+          const addr = String(d.address ?? '');
+          const body = pending.current[addr] ?? '';
           if (d.ok !== true) {
             toast(String(d.error ?? 'Send failed'), 'err');
-            setDraft((cur) => cur || lastSent.current);
+            setSending(false);
+            if (body) {
+              drafts.current[addr] = body;
+              if (openAddress.current === addr) setDraft((cur) => cur || body);
+            }
+          } else {
+            delete pending.current[addr];
+            delete drafts.current[addr];
+            setSending(false);
+            if (threadId.current !== null) void invoke('sms_messages', { threadId: threadId.current, limit: MSG_PAGE }).catch(() => {});
           }
-          else if (threadId.current !== null) void invoke('sms_messages', { threadId: threadId.current, limit: MSG_PAGE }).catch(() => {});
           break;
+        }
         case 'call_log': setCalls((d.items as Call[]) ?? []); break;
         case 'call_state': {
-          // Live states only. call_action answers ("dialing", "ended", ...) ride
-          // the same event; showing them would freeze a stale line in the header
-          // after the call is over.
+          // Only telephony states move the header. call_action answers
+          // ("dialing", "dialer opened", "ended", errors) ride the same event;
+          // treating them as state would either freeze a stale line or clear a
+          // live call that has not gone idle yet.
           const st = String(d.state ?? '');
-          setCallState(st === 'ringing' || st === 'offhook'
-            ? { state: st, name: String(d.name ?? ''), number: String(d.number ?? '') }
-            : null);
+          if (st === 'ringing' || st === 'offhook') {
+            setCallState({ state: st, name: String(d.name ?? ''), number: String(d.number ?? '') });
+          } else if (st === 'idle') setCallState(null);
           break;
         }
         case 'media_state': setMedia(d as unknown as Media); break;
@@ -127,7 +144,7 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
 
   /* A new link starts empty: drop the memo so every tab refetches after a
      reconnect instead of showing the snapshot from before the drop. */
-  useEffect(() => { if (!connected) asked.current.clear(); }, [connected]);
+  useEffect(() => { if (!connected) { asked.current.clear(); setSending(false); } }, [connected]);
 
   /* Load a tab's data when it opens, once per link. */
   useEffect(() => {
@@ -158,6 +175,8 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
 
   const openThread = (th: Thread) => {
     setThread(th); threadId.current = th.id; setMsgs([]);
+    openAddress.current = th.address;
+    setDraft(drafts.current[th.address] ?? '');
     // Phone clears the thread's unread on read; mirror it here so the badge
     // does not survive a tap while the list is still the stale snapshot.
     if (th.unread) setThreads((list) => list.map((x) => (x.id === th.id ? { ...x, unread: 0 } : x)));
@@ -165,11 +184,15 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   };
   const reply = () => {
     const body = draft.trim();
-    if (!body || !thread) return;
-    lastSent.current = body;
-    void invoke('sms_send', { address: thread.address, body }).catch((e) => {
+    if (!body || !thread || sending) return;
+    const addr = thread.address;
+    pending.current[addr] = body;
+    setSending(true);
+    void invoke('sms_send', { address: addr, body }).catch((e) => {
       toast(String(e), 'err');
-      setDraft((cur) => cur || lastSent.current);
+      setSending(false);
+      drafts.current[addr] = body;
+      if (openAddress.current === addr) setDraft((cur) => cur || body);
     });
     setDraft('');
   };
@@ -209,7 +232,7 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
         <div className="card">
           <div className="set-row">
             <div className="what"><strong dir="auto">{thread.name || thread.address}</strong></div>
-            <div className="row"><button className="btn sm ghost" onClick={() => { setThread(null); threadId.current = null; }}>{t(lang, 'back')}</button></div>
+            <div className="row"><button className="btn sm ghost" onClick={() => { setThread(null); threadId.current = null; openAddress.current = ''; }}>{t(lang, 'back')}</button></div>
           </div>
           <div className="phone-msgs">
             {msgs.map((m) => (
@@ -221,7 +244,7 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
           </div>
           <form className="privacy-form" onSubmit={(e) => { e.preventDefault(); reply(); }}>
             <label className="field"><input dir="auto" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={t(lang, 'compose')} /></label>
-            <button className="btn sm" disabled={!draft.trim()}>{t(lang, 'send')}</button>
+            <button className="btn sm" disabled={!draft.trim() || sending}>{t(lang, 'send')}</button>
           </form>
         </div>
       );
