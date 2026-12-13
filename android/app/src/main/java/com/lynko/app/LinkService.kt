@@ -663,10 +663,22 @@ class LinkService : Service() {
             serviceType = "_lynko._tcp."
             port = LINK_PORT
             setAttribute("v", "1")
-            setAttribute("cap", "screen,audio,input,text,clip,files,notif,batt")
+            // Companion flags follow the live grants: a desktop that discovers
+            // the phone can grey out Messages before the user taps it.
+            val caps = buildString {
+                append("screen,audio,input,text,clip,files,notif,batt")
+                if (granted(android.Manifest.permission.READ_SMS)) append(",msg")
+                if (granted(android.Manifest.permission.READ_CALL_LOG)) append(",calls")
+                if (granted(
+                        if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+                        else android.Manifest.permission.READ_EXTERNAL_STORAGE)) append(",photos")
+                if (LinkNotifier.listener.get() != null) append(",media")
+                append(",ring")
+            }
+            setAttribute("cap", caps)
             // Duplicate under "caps" too: the first desktop builds read "cap",
             // newer builds read either. Both keys cost nothing in a TXT record.
-            setAttribute("caps", "screen,audio,input,text,clip,files,notif,batt")
+            setAttribute("caps", caps)
             // Human-readable label; the desktop already prefers this over the
             // raw mDNS fullname when displaying a discovered device.
             setAttribute("pretty_name", android.os.Build.MODEL.ifBlank { "Android" })
@@ -761,7 +773,16 @@ class LinkService : Service() {
                     .put("file_transfer", true)
                     .put("notifications", true)
                     .put("audio_capture", true)
-                    .put("battery_status", true))
+                    .put("battery_status", true)
+                    // Companion grants: the desktop hides a tab instead of
+                    // sending a command the phone answers with silence.
+                    .put("messages", granted(android.Manifest.permission.READ_SMS))
+                    .put("calls", granted(android.Manifest.permission.READ_CALL_LOG))
+                    .put("photos", granted(
+                        if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+                        else android.Manifest.permission.READ_EXTERNAL_STORAGE))
+                    .put("media", LinkNotifier.listener.get() != null)
+                    .put("ring", true))
                 .put("link_port", LINK_PORT)
                 .put("transfer_port", 7914)
                 .put("usb", UsbState.connected)
@@ -789,6 +810,15 @@ class LinkService : Service() {
             // polling thread, killing the whole process (accessibility svc
             // included → MIUI "not working" → gestures refused). Guard it.
             ClipSync.start(applicationContext) { json -> if (conn.isOpen) try { conn.send(json) } catch (_: Exception) {} }
+            // Companion SMS push: one receiver for the whole process, registered
+            // only while a desktop is linked (no idle battery cost).
+            SmsSidecar.start(applicationContext)
+            // Live call state: the phone panel flips to ringing/offhook on its
+            // own instead of waiting for the desktop to re-poll call_log.
+            PhoneCalls.watch(applicationContext) { st ->
+                broadcastEvent("call_state", JSONObject()
+                    .put("state", st).put("number", "").put("name", ""))
+            }
             // Reconnect after a blip: cancel the capture idle watchdog —
             // the surviving screenSession is already pushing frames to this
             // new connection — and re-pin the radio for the fresh session.
@@ -804,6 +834,11 @@ class LinkService : Service() {
             // must not leave the phone silently swallowing notifications for
             // the NEXT session.
             LinkNotifier.dnd.set(false)
+            SmsSidecar.stop(applicationContext)
+            PhoneCalls.unwatch(applicationContext)
+            // A find-my-phone ring must never outlive the link, or the user
+            // cannot silence it from the desktop. Restores ring volume too.
+            DevRing.stop(applicationContext)
             PhoneAudio.unmute(applicationContext)
             releaseWifiLowLatency()
             releaseScreenWakeLock()
@@ -1051,8 +1086,88 @@ class LinkService : Service() {
                 sendEvent(conn, "log", JSONObject()
                     .put("msg", if (ok) "launched $pkg" else "cannot launch $pkg"))
             }
+            // ---- Companion tab (PR #21) -----------------------------------
+            // All run on the WS reader thread; provider queries are fast and
+            // the desktop pages them (limit/offset), so no worker is needed.
+            "sms_threads" -> sendEvent(conn, "sms_threads",
+                JSONObject().put("items", SmsSidecar.threads(applicationContext)))
+            "sms_messages" -> {
+                val o = d as? JSONObject
+                val threadId = o?.optLong("thread_id", 0L) ?: 0L
+                val limit = (o?.optInt("limit", 50) ?: 50).coerceIn(1, 500)
+                sendEvent(conn, "sms_messages", JSONObject()
+                    .put("thread_id", threadId)
+                    .put("items", SmsSidecar.messages(applicationContext, threadId, limit)))
+            }
+            "sms_send" -> {
+                val o = d as? JSONObject
+                val address = o?.optString("address", "").orEmpty()
+                val body = o?.optString("body", "").orEmpty()
+                if (address.isBlank() || body.isBlank()) {
+                    sendEvent(conn, "sms_sent", JSONObject()
+                        .put("address", address).put("ok", false).put("error", "address/body required"))
+                } else {
+                    val err = SmsSidecar.send(applicationContext, address, body)
+                    sendEvent(conn, "sms_sent", JSONObject()
+                        .put("address", address).put("ok", err == null)
+                        .put("error", err ?: JSONObject.NULL))
+                }
+            }
+            "call_log" -> {
+                val limit = ((d as? JSONObject)?.optInt("limit", 50) ?: 50).coerceIn(1, 500)
+                sendEvent(conn, "call_log",
+                    JSONObject().put("items", PhoneCalls.log(applicationContext, limit)))
+            }
+            "call_action" -> {
+                val o = d as? JSONObject
+                val action = o?.optString("action", "").orEmpty()
+                val number = o?.optString("number", "")?.takeIf { it.isNotBlank() }
+                val state = PhoneCalls.act(applicationContext, action, number)
+                sendEvent(conn, "call_state", JSONObject()
+                    .put("state", state).put("number", number ?: "").put("name", ""))
+            }
+            "media_get" -> sendEvent(conn, "media_state", MediaSessionBridge.state(applicationContext))
+            "media_control" -> {
+                val action = (d as? JSONObject)?.optString("action", "") ?: ""
+                if (!MediaSessionBridge.control(applicationContext, action)) {
+                    sendEvent(conn, "log", JSONObject().put("msg", "no media session for $action"))
+                }
+                // Echo the fresh snapshot either way so the desktop UI settles.
+                sendEvent(conn, "media_state", MediaSessionBridge.state(applicationContext))
+            }
+            "photo_list" -> {
+                val o = d as? JSONObject
+                val offset = (o?.optInt("offset", 0) ?: 0).coerceAtLeast(0)
+                val limit = (o?.optInt("limit", 50) ?: 50).coerceIn(1, 200)
+                sendEvent(conn, "photos", GalleryBridge.list(applicationContext, offset, limit))
+            }
+            "photo_fetch" -> {
+                val o = d as? JSONObject
+                val id = o?.optString("id", "") ?: ""
+                val full = o?.optBoolean("full", false) ?: false
+                val body = GalleryBridge.fetch(applicationContext, id, full)
+                sendEvent(conn, "photo_data", JSONObject()
+                    .put("id", id).put("full", full)
+                    .put("mime", body.optString("mime", ""))
+                    .put("data_b64", body.optString("data_b64", ""))
+                    .put("error", body.optString("error", "").ifBlank { JSONObject.NULL }))
+            }
+            "ring" -> {
+                val on = (d as? JSONObject)?.optBoolean("on", false) ?: false
+                DevRing.set(applicationContext, on)
+                sendEvent(conn, "ring_state", JSONObject().put("on", on))
+            }
+            "device_info" -> sendEvent(conn, "device_info", DeviceFacts.read(applicationContext))
             else -> sendEvent(conn, "log", JSONObject().put("msg", "unknown command: $t"))
         }
+    }
+
+    private fun granted(perm: String) =
+        checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Every open socket, not one: a second desktop must also see a live call. */
+    private fun broadcastEvent(type: String, payload: JSONObject) {
+        linkServer?.connections?.toList()?.forEach { sendEvent(it, type, payload) }
     }
 
     private fun sendEvent(conn: WebSocket, type: String, payload: JSONObject) {
