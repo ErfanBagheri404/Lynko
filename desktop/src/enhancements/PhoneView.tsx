@@ -25,14 +25,16 @@ const S = {
   play:'phonePlay', pause:'phonePause', call:'phoneCall', notConnected:'phoneNotConnected',
   noGrant:'phoneNoGrant', offline:'phoneOffline',
   in:'phoneKindIncoming', out:'phoneKindOutgoing', missed:'phoneKindMissed',
-  rejected:'phoneKindRejected', voicemail:'phoneKindVoicemail',
+  rejected:'phoneKindRejected', blocked:'phoneKindBlocked', voicemail:'phoneKindVoicemail',
   ringing:'phoneRinging', inCall:'phoneInCall',
 } as const satisfies Record<string, EnhancementKey>;
 const t = (lang: Lang, k: keyof typeof S) => text(lang, S[k]);
 const at = (ts: number, lang: Lang) => new Date(ts).toLocaleString(lang, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const dur = (s: number) => Number.isFinite(s) ? `${Math.max(0, Math.floor(s / 60))}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}` : '0:00';
-type Kind = 'in' | 'out' | 'missed' | 'rejected' | 'voicemail';
-const kindOf = (k: string): Kind => (k === 'out' ? 'out' : k === 'missed' ? 'missed' : k === 'voicemail' ? 'voicemail' : k === 'rejected' || k === 'blocked' ? 'rejected' : 'in');
+type Kind = 'in' | 'out' | 'missed' | 'rejected' | 'blocked' | 'voicemail';
+/* Android reports BLOCKED_TYPE separately from REJECTED_TYPE; keep them apart
+   so the log matches the six types the phone side can emit. */
+const kindOf = (k: string): Kind => (k === 'out' ? 'out' : k === 'missed' ? 'missed' : k === 'voicemail' ? 'voicemail' : k === 'rejected' ? 'rejected' : k === 'blocked' ? 'blocked' : 'in');
 const MSG_PAGE = 80, PHOTO_PAGE = 60;
 
 export function PhoneView({ lang, connected, caps, invoke, on, toast }: {

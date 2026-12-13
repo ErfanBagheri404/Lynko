@@ -25,7 +25,7 @@ const en = {
    phoneNav:'Phone', phoneOffline:'Phone is not connected', phoneNoGrant:'This phone has not granted that permission', phoneNotConnected:'Connect a phone to use these tools.',
    phoneMessages:'Messages', phoneCalls:'Calls', phoneMedia:'Media', phonePhotos:'Photos', phoneBack:'Back', phoneThreadEmpty:'No conversations yet.', phoneMsgEmpty:'No messages in this thread.', phoneCompose:'Write a message', phoneSend:'Send',
    phoneCallEmpty:'No recent calls.', phoneMediaEmpty:'Nothing is playing on the phone.', phonePhotoEmpty:'No photos in the camera folder.', phoneMore:'Load more', phoneSave:'Save', phoneClose:'Close',
-   phoneKindIncoming:'Incoming', phoneKindOutgoing:'Outgoing', phoneKindMissed:'Missed', phoneKindRejected:'Rejected', phoneKindVoicemail:'Voicemail',
+   phoneKindIncoming:'Incoming', phoneKindOutgoing:'Outgoing', phoneKindMissed:'Missed', phoneKindRejected:'Rejected', phoneKindBlocked:'Blocked', phoneKindVoicemail:'Voicemail',
    phoneRinging:'Ringing', phoneInCall:'In call',
    phoneRing:'Ring the phone', phoneRingStop:'Stop ringing', phoneCall:'Call', phonePlay:'Play', phonePause:'Pause', phoneNext:'Next', phonePrev:'Previous',
  };
@@ -55,7 +55,7 @@ const fa: Record<keyof typeof en,string> = {
    phoneNav:'گوشی', phoneOffline:'گوشی متصل نیست', phoneNoGrant:'این گوشی این مجوز را نداده است', phoneNotConnected:'برای استفاده از این ابزارها یک گوشی متصل کنید.',
    phoneMessages:'پیام‌ها', phoneCalls:'تماس‌ها', phoneMedia:'رسانه', phonePhotos:'عکس‌ها', phoneBack:'بازگشت', phoneThreadEmpty:'هنوز گفتگویی نیست.', phoneMsgEmpty:'پیامی در این گفتگو نیست.', phoneCompose:'نوشتن پیام', phoneSend:'ارسال',
    phoneCallEmpty:'تماس اخیری نیست.', phoneMediaEmpty:'چیزی روی گوشی در حال پخش نیست.', phonePhotoEmpty:'عکسی در پوشه دوربین نیست.', phoneMore:'بیشتر', phoneSave:'ذخیره', phoneClose:'بستن',
-   phoneKindIncoming:'ورودی', phoneKindOutgoing:'خروجی', phoneKindMissed:'بی‌پاسخ', phoneKindRejected:'رد شده', phoneKindVoicemail:'پیام صوتی',
+   phoneKindIncoming:'ورودی', phoneKindOutgoing:'خروجی', phoneKindMissed:'بی‌پاسخ', phoneKindRejected:'رد شده', phoneKindBlocked:'مسدود', phoneKindVoicemail:'پیام صوتی',
    phoneRinging:'در حال زنگ', phoneInCall:'در حال مکالمه',
    phoneRing:'زنگ زدن به گوشی', phoneRingStop:'قطع زنگ', phoneCall:'تماس', phonePlay:'پخش', phonePause:'توقف', phoneNext:'بعدی', phonePrev:'قبلی',
  };
@@ -76,7 +76,7 @@ const zh: Record<keyof typeof en,string> = {
   phoneNav:'手机', phoneOffline:'手机未连接', phoneNoGrant:'该手机未授予此权限', phoneNotConnected:'连接手机后使用这些工具。',
   phoneMessages:'短信', phoneCalls:'通话', phoneMedia:'媒体', phonePhotos:'照片', phoneBack:'返回', phoneThreadEmpty:'还没有会话。', phoneMsgEmpty:'此会话没有消息。', phoneCompose:'输入消息', phoneSend:'发送',
   phoneCallEmpty:'没有最近通话。', phoneMediaEmpty:'手机上当前没有播放内容。', phonePhotoEmpty:'相机文件夹里没有照片。', phoneMore:'加载更多', phoneSave:'保存', phoneClose:'关闭',
-  phoneKindIncoming:'来电', phoneKindOutgoing:'去电', phoneKindMissed:'未接', phoneKindRejected:'已拒绝', phoneKindVoicemail:'语音留言',
+  phoneKindIncoming:'来电', phoneKindOutgoing:'去电', phoneKindMissed:'未接', phoneKindRejected:'已拒绝', phoneKindBlocked:'已拦截', phoneKindVoicemail:'语音留言',
    phoneRinging:'响铃中', phoneInCall:'通话中',
   phoneRing:'让手机响铃提示', phoneRingStop:'停止提示', phoneCall:'拨打', phonePlay:'播放', phonePause:'暂停', phoneNext:'下一个', phonePrev:'上一个',
   sharePickRecipient:'选择接收文件的手机', shareSendingTo:'接收方：{name}', shareTarget:'发送至', shareTargetNone:'未连接手机', shareConnected:'已连接', shareSameWifi:'请确认手机连接到同一 Wi-Fi 网络。', shareTroubleshoot:'疑难解答',
