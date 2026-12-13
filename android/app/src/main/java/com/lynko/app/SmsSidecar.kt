@@ -32,11 +32,12 @@ object SmsSidecar {
             Telephony.Sms.CONTENT_URI, cols, null, null, "${Telephony.Sms.DATE} DESC",
         )?.use { c ->
             val seen = HashSet<Long>()
+            val unread = unreadCounts(ctx)
             while (c.moveToNext()) {
                 val threadId = c.getLong(1)
                 if (!seen.add(threadId)) continue
                 val ts = c.getLong(4)
-                out.put(threadJson(ctx, threadId, c.getString(2) ?: "", c.getString(3) ?: "", ts))
+                out.put(threadJson(ctx, threadId, c.getString(2) ?: "", c.getString(3) ?: "", ts, unread[threadId] ?: 0))
             }
         }
         return out
@@ -98,21 +99,25 @@ object SmsSidecar {
     private fun isOutgoing(type: Int) =
         type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX
 
-    private fun threadJson(ctx: Context, id: Long, address: String, snippet: String, ts: Long) =
+    private fun threadJson(ctx: Context, id: Long, address: String, snippet: String, ts: Long, unread: Int) =
         JSONObject()
             .put("id", id)
             .put("address", address)
             .put("name", ContactNames.of(ctx, address))
             .put("snippet", snippet)
             .put("ts", ts)
-            .put("unread", unreadCount(ctx, id))
+            .put("unread", unread)
 
-    private fun unreadCount(ctx: Context, threadId: Long): Int =
+    /** Inbox unread count per thread, one query instead of one per thread. */
+    private fun unreadCounts(ctx: Context): Map<Long, Int> {
+        val out = HashMap<Long, Int>()
         ctx.contentResolver.query(
-            Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID),
-            "${Telephony.Sms.THREAD_ID}=? AND ${Telephony.Sms.READ}=0 AND ${Telephony.Sms.TYPE}=?",
-            arrayOf(threadId.toString(), Telephony.Sms.MESSAGE_TYPE_INBOX.toString()), null,
-        )?.use { it.count } ?: 0
+            Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms.THREAD_ID),
+            "${Telephony.Sms.READ}=0 AND ${Telephony.Sms.TYPE}=?",
+            arrayOf(Telephony.Sms.MESSAGE_TYPE_INBOX.toString()), null,
+        )?.use { c -> while (c.moveToNext()) out.merge(c.getLong(0), 1) { a, b -> a + b } }
+        return out
+    }
 
     /** Push inbound SMS while a desktop is linked. Idempotent. */
     fun start(ctx: Context) {

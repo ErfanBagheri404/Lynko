@@ -19,19 +19,20 @@ object ContactNames {
 
     fun of(ctx: Context, address: String): String {
         if (address.isBlank()) return ""
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return ""
         cache[address]?.let { return it }
         val name = try {
-            if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) ""
-            else ctx.contentResolver.query(
+            ctx.contentResolver.query(
                 Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(address)),
                 arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null,
             )?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else "" } ?: ""
         } catch (_: Exception) {
             ""
         }
-        cache[address] = name
+        // Only hits are cached: a later grant or an added contact resolves.
+        if (name.isNotBlank()) cache[address] = name
         return name
     }
 }

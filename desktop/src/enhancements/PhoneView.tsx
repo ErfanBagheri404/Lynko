@@ -25,11 +25,14 @@ const S = {
   play:'phonePlay', pause:'phonePause', call:'phoneCall', notConnected:'phoneNotConnected',
   noGrant:'phoneNoGrant', offline:'phoneOffline',
   in:'phoneKindIncoming', out:'phoneKindOutgoing', missed:'phoneKindMissed',
+  rejected:'phoneKindRejected', voicemail:'phoneKindVoicemail',
+  ringing:'phoneRinging', inCall:'phoneInCall',
 } as const satisfies Record<string, EnhancementKey>;
 const t = (lang: Lang, k: keyof typeof S) => text(lang, S[k]);
 const at = (ts: number, lang: Lang) => new Date(ts).toLocaleString(lang, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const dur = (s: number) => Number.isFinite(s) ? `${Math.max(0, Math.floor(s / 60))}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}` : '0:00';
-const kindOf = (k: string): 'in' | 'out' | 'missed' => (k === 'out' ? 'out' : k === 'missed' || k === 'rejected' || k === 'blocked' ? 'missed' : 'in');
+type Kind = 'in' | 'out' | 'missed' | 'rejected' | 'voicemail';
+const kindOf = (k: string): Kind => (k === 'out' ? 'out' : k === 'missed' ? 'missed' : k === 'voicemail' ? 'voicemail' : k === 'rejected' || k === 'blocked' ? 'rejected' : 'in');
 const MSG_PAGE = 80, PHOTO_PAGE = 60;
 
 export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
@@ -54,7 +57,9 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   const [facts, setFacts] = useState<{ model: string; wifi: string; ip: string } | null>(null);
   const threadId = useRef<number | null>(null);
   const photoFrom = useRef(0);
+  const lastSent = useRef('');
   const asked = useRef<Set<string>>(new Set());
+  const askedThumbs = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const unsubs: Unsub[] = [];
@@ -73,18 +78,31 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
           break;
         }
         case 'sms_sent':
-          if (d.ok !== true) toast(String(d.error ?? 'Send failed'), 'err');
+          if (d.ok !== true) {
+            toast(String(d.error ?? 'Send failed'), 'err');
+            setDraft((cur) => cur || lastSent.current);
+          }
           else if (threadId.current !== null) void invoke('sms_messages', { threadId: threadId.current, limit: MSG_PAGE }).catch(() => {});
           break;
         case 'call_log': setCalls((d.items as Call[]) ?? []); break;
-        case 'call_state':
-          setCallState(d.state === 'idle' ? null : { state: String(d.state ?? ''), name: String(d.name ?? ''), number: String(d.number ?? '') });
+        case 'call_state': {
+          // Live states only. call_action answers ("dialing", "ended", ...) ride
+          // the same event; showing them would freeze a stale line in the header
+          // after the call is over.
+          const st = String(d.state ?? '');
+          setCallState(st === 'ringing' || st === 'offhook'
+            ? { state: st, name: String(d.name ?? ''), number: String(d.number ?? '') }
+            : null);
           break;
+        }
         case 'media_state': setMedia(d as unknown as Media); break;
         case 'photos': {
           const items = (d.items as Photo[]) ?? [];
           setPhotoTotal(Number(d.total ?? items.length));
-          if (photoFrom.current > 0) setPhotos((list) => [...list, ...items]);
+          if (photoFrom.current > 0) setPhotos((list) => {
+            const have = new Set(list.map((p) => p.id));
+            return [...list, ...items.filter((p) => !have.has(p.id))];
+          });
           else setPhotos(items);
           photoFrom.current = 0;
           break;
@@ -132,8 +150,9 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   /* Thumbnails arrive one image per event; ask only for ones still missing. */
   useEffect(() => {
     if (tab !== 'photos' || !connected) return;
-    photos.filter((p) => !thumbs[p.id]).slice(0, 8).forEach((p) => {
-      void invoke('photo_fetch', { id: p.id, full: false }).catch(() => {});
+    photos.filter((p) => !thumbs[p.id] && !askedThumbs.current.has(p.id)).slice(0, 8).forEach((p) => {
+      askedThumbs.current.add(p.id);
+      void invoke('photo_fetch', { id: p.id, full: false }).catch(() => askedThumbs.current.delete(p.id));
     });
   }, [tab, connected, photos, thumbs, invoke]);
 
@@ -147,7 +166,11 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
   const reply = () => {
     const body = draft.trim();
     if (!body || !thread) return;
-    void invoke('sms_send', { address: thread.address, body }).catch((e) => toast(String(e), 'err'));
+    lastSent.current = body;
+    void invoke('sms_send', { address: thread.address, body }).catch((e) => {
+      toast(String(e), 'err');
+      setDraft((cur) => cur || lastSent.current);
+    });
     setDraft('');
   };
   const ring = (next: boolean) => {
@@ -267,7 +290,8 @@ export function PhoneView({ lang, connected, caps, invoke, on, toast }: {
       <div className="pagehead">
         <h1>{t(lang, 'phone')}</h1>
         <p className="sub">{callState
-          ? `${callState.state} · ${callState.name || callState.number}`
+          ? [t(lang, callState.state === 'ringing' ? 'ringing' : 'inCall'), callState.name || callState.number]
+              .filter(Boolean).join(' · ')
           : facts ? [facts.model, facts.wifi || facts.ip].filter(Boolean).join(' · ')
           : connected ? '' : t(lang, 'offline')}</p>
       </div>
