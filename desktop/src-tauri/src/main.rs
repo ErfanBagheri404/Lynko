@@ -177,8 +177,10 @@ fn usb_device_entry(serial: &str, model: &str) -> Device {
             clipboard_sync: true,
             file_transfer: true,
             notifications: true,
-            audio_capture: false,
             battery_status: true,
+            // Companion data needs an in-app opt-in after pairing, so the
+            // USB fast path starts with the same defaults as mDNS.
+            ..Capabilities::default()
         },
         paired: false,
         online: true,
