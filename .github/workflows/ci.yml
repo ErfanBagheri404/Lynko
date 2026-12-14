@@ -35,6 +35,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "desktop/src-tauri -> target"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # generate_context! reads tauri.conf.json's frontendDist at compile time.
+      - run: npm ci && npm run build
+        working-directory: desktop
       - name: cargo check
         working-directory: desktop/src-tauri
         run: cargo check --all-targets
