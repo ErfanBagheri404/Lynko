@@ -24,6 +24,27 @@ jobs:
       - run: cargo clippy -- -D warnings
       - run: cargo test
 
+  # The desktop crate is only built by release.yml, so a missing struct field
+  # in main.rs used to surface after the tag was already pushed.
+  desktop-rust:
+    name: Desktop Rust check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # generate_context! reads tauri.conf.json's frontendDist at compile time.
+      - run: npm ci && npm run build
+        working-directory: desktop
+      - name: cargo check
+        working-directory: desktop/src-tauri
+        run: cargo check --all-targets
+
   desktop:
     name: Desktop typecheck
     runs-on: ubuntu-latest
