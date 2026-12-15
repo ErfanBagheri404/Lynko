@@ -1,85 +1,28 @@
 import type { Lang } from '../locales';
-const en = {
- health:'Connection health', unknown:'Not reported', disconnected:'Disconnected', unavailable:'Not supported by phone', idle:'Capture stopped', waiting:'No frames received', stalled:'No frame for over 5 seconds', live:'Receiving frames', locked:'Phone screen is off or locked',
- lastFrame:'Last frame received', never:'None this session', control:'Phone input service', ready:'Ready', needsControl:'Enable Lynko in phone Accessibility settings', refresh:'Refresh phone status', healthHint:'Frame times come from received LV1 images, not connection heartbeats. A quiet or locked screen can stop updating without losing the link.',
- trust:'Desktop feature controls', trustHint:'These preferences apply to this desktop UI, not phone permissions or security isolation. Pairing remembers a device; HTTP and WebSocket traffic is not encrypted. Use a trusted network.',
- screen:'Mirror requests & display', input:'Remote keyboard & pointer', clipboard:'Clipboard access', files:'File sending', notifications:'Notification display & replies', audio:'Phone audio playback',
- privacy:'Notification privacy', hidePreview:'Hide title and message', privacyHint:'Filtering happens before local history and Windows toasts. Changes also remove existing local previews; hidden content cannot be restored. The phone may still transmit it.', blockedApps:'Blocked app identifiers', block:'Block app', unblock:'Unblock', appPlaceholder:'Exact app identifier', hidden:'Preview hidden', clear:'Clear local history',
- queued:'Queued', sending:'Sending / awaiting phone', sent:'Sent', failed:'Failed', cancelled:'Cancelled', retry:'Retry', cancel:'Cancel queued', queueHint:'One file at a time. Retry asks the phone again. Active uploads cannot be cancelled here; queued files can. Progress measures bytes read, not phone acknowledgement.', queuePaused:'Queue waits for the original phone and file sending to be enabled.',
- fit:'Fit', fill:'Fill (crop)', top:'Always on top',
- theme:'Theme', themeSystem:'System', themeDark:'Dark', themeLight:'Light',
- animations:'Interface animations', motionHint:'Optional interface effects; system reduced-motion always takes priority.', forgetConfirm:'Forget this paired phone? An active link will disconnect.', confirm:'Forget phone', cancelAction:'Keep phone', disabled:'Disabled by desktop feature controls', error:'Action failed', seconds:'s ago',
- hotkeys:'Global hotkeys', hotkeysHint:'Work even when Lynko is in the background. Ctrl+Shift+L shows or hides the window, Ctrl+Shift+M toggles the mirror. Both are free — pick different ones if they clash with another app.', hotkeyConflict:'Lynko could not claim that hotkey; another app already owns it. Hotkeys stay off until it is free.',
- deviceCapsTitle:'Per-device features', deviceCapsHint:'Each paired phone keeps its own switches. Sensitive features (screen, audio, desktop control) stay off until you allow them.', deviceCapsEmpty:'No paired phones yet.',
-  desktopControl:'Desktop control', copyCode:'Copy code', otpToast:'One-time code', copied:'Code copied to clipboard', dismiss:'Dismiss notification',
- updates:'Check for updates', updatesDesc:'New versions from GitHub releases', version:'Version', checkNow:'Check now', checking:'Checking…', uptodate:'You are up to date', updateAvailable:'Update available', checkFailed:'Check failed', checkOffline:'check your internet connection', autoCheck:'Check automatically on launch', whatsnew:'What is new', updated:'Lynko updated', download:'Download', downloading:'Downloading…', installing:'Installing — Lynko restarts', downloadFailed:'Download failed', later:'Later', published:'Published',
- quality:'Mirror quality', qualityDesc:'Applies live without restarting capture. The phone still steps down automatically on a busy link.', q_eco:'Eco', q_balanced:'Balanced', q_sharp:'Sharp', q_native:'Native',
- shareOfferTitle:'{alias} wants to send you {n} file(s)', shareSaveHint:'Files are saved to your Downloads folder. Existing files will not be overwritten.',
- shareDecline:'Decline', shareAccept:'Accept', shareClose:'Close',
- shareReceiving:'Receiving files', shareFiles:'Files: {curr} / {total}', shareSize:'Size: {curr} / {total}', shareSpeed:'Speed: {speed}/s',
- shareWaiting:'Waiting for response…', shareFinished:'Finished', shareFinishedError:'Finished with error', shareCanceled:'Canceled by sender',
- shareQ:'Queue', shareSkip:'Skipped', shareErr:'Error', shareDone:'Done', shareSending:'Sending',
- shareHistory:'History', shareOpenFolder:'Open folder', shareDeleteHistory:'Delete history', shareEmptyHistory:'The history is empty.', sharePickRecipient:'Choose the phone to receive your files', shareSendingTo:'To: {name}',
- shareTarget:'Sending to', shareTargetNone:'No phone linked', shareConnected:'Connected',
- shareSameWifi:'Ensure the phone is on the same Wi-Fi network.', shareTroubleshoot:'Troubleshoot',
-   phoneNav:'Phone', phoneOffline:'Phone is not connected', phoneNoGrant:'This phone has not granted that permission', phoneNotConnected:'Connect a phone to use these tools.',
-   phoneMessages:'Messages', phoneCalls:'Calls', phoneMedia:'Media', phonePhotos:'Photos', phoneBack:'Back', phoneThreadEmpty:'No conversations yet.', phoneMsgEmpty:'No messages in this thread.', phoneCompose:'Write a message', phoneSend:'Send',
-   phoneCallEmpty:'No recent calls.', phoneMediaEmpty:'Nothing is playing on the phone.', phonePhotoEmpty:'No photos in the camera folder.', phoneMore:'Load more', phoneSave:'Save', phoneClose:'Close',
-   phoneKindIncoming:'Incoming', phoneKindOutgoing:'Outgoing', phoneKindMissed:'Missed', phoneKindRejected:'Rejected', phoneKindBlocked:'Blocked', phoneKindVoicemail:'Voicemail',
-   phoneRinging:'Ringing', phoneInCall:'In call',
-   phoneRing:'Ring the phone', phoneRingStop:'Stop ringing', phoneCall:'Call', phonePlay:'Play', phonePause:'Pause', phoneNext:'Next', phonePrev:'Previous',
- };
-const fa: Record<keyof typeof en,string> = {
- health:'سلامت اتصال', unknown:'گزارش نشده', disconnected:'قطع اتصال', unavailable:'گوشی پشتیبانی نمی‌کند', idle:'ضبط متوقف است', waiting:'هنوز فریمی نرسیده', stalled:'بیش از ۵ ثانیه بدون فریم', live:'در حال دریافت فریم', locked:'صفحه گوشی خاموش یا قفل است',
- lastFrame:'آخرین فریم دریافتی', never:'در این نشست دریافت نشده', control:'سرویس ورودی گوشی', ready:'آماده', needsControl:'Lynko را در تنظیمات دسترس‌پذیری گوشی فعال کنید', refresh:'تازه‌سازی وضعیت گوشی', healthHint:'زمان فریم از تصاویر LV1 دریافتی است، نه پیام اتصال. صفحه ثابت یا قفل‌شده ممکن است بدون قطع اتصال به‌روز نشود.',
- trust:'کنترل قابلیت‌های دسکتاپ', trustHint:'این تنظیمات فقط رابط دسکتاپ را کنترل می‌کنند، نه مجوز گوشی یا مرز امنیتی. جفت‌سازی دستگاه را به خاطر می‌سپارد؛ ترافیک HTTP و WebSocket رمزگذاری نشده است. از شبکه مطمئن استفاده کنید.',
- screen:'درخواست و نمایش آینه', input:'صفحه‌کلید و اشاره‌گر راه دور', clipboard:'دسترسی کلیپ‌بورد', files:'ارسال فایل', notifications:'نمایش اعلان و پاسخ', audio:'پخش صدای گوشی',
- privacy:'حریم خصوصی اعلان', hidePreview:'پنهان کردن عنوان و پیام', privacyHint:'فیلتر پیش از تاریخچه محلی و اعلان ویندوز اعمال می‌شود. تغییرات پیش‌نمایش‌های قبلی را نیز حذف می‌کند؛ محتوای پنهان بازیابی نمی‌شود. گوشی ممکن است همچنان آن را ارسال کند.', blockedApps:'شناسه برنامه‌های مسدود', block:'مسدود کردن', unblock:'رفع مسدودی', appPlaceholder:'شناسه دقیق برنامه', hidden:'پیش‌نمایش پنهان', clear:'پاک کردن تاریخچه محلی',
- queued:'در صف', sending:'ارسال / انتظار تأیید گوشی', sent:'ارسال شد', failed:'ناموفق', cancelled:'لغو شد', retry:'تلاش دوباره', cancel:'لغو از صف', queueHint:'هر بار یک فایل. تلاش دوباره نیازمند تأیید مجدد گوشی است. لغو ارسال فعال در اینجا ممکن نیست؛ فایل صف را می‌توانید لغو کنید. پیشرفت یعنی بایت خوانده‌شده، نه تأیید گوشی.', queuePaused:'صف منتظر همان گوشی و فعال شدن ارسال فایل می‌ماند.',
- fit:'جا دادن', fill:'پر کردن (برش)', top:'همیشه روی پنجره‌ها',
- theme:'تم', themeSystem:'سیستم', themeDark:'تیره', themeLight:'روشن',
- animations:'پویانمایی رابط', motionHint:'جلوه‌های اختیاری رابط؛ تنظیم کاهش حرکت سیستم همیشه اولویت دارد.', forgetConfirm:'این گوشی فراموش شود؟ اتصال فعال قطع خواهد شد.', confirm:'فراموش کردن گوشی', cancelAction:'نگه داشتن گوشی', disabled:'در کنترل قابلیت‌های دسکتاپ غیرفعال است', error:'عملیات ناموفق', seconds:'ثانیه پیش',
- hotkeys:'کلیدهای سراسری', hotkeysHint:'حتی وقتی لینکو در پس‌زمینه است کار میکند. Ctrl+Shift+L پنجره را نشان یا پنهان میکند و Ctrl+Shift+M آینه را روشن/خاموش میکند.', hotkeyConflict:'Lynko نتوانست آن کلید را بگیرد؛ برنامه دیگری زودتر آن را دارد.',
- deviceCapsTitle:'قابلیت‌ها برای هر گوشی', deviceCapsHint:'هر گوشی جفت‌شده کلیدهای جداگانه خود را دارد. قابلیت‌های حساس (آینه، صدا، کنترل دسکتاپ) تا زمان اجازه شما خاموش می‌مانند.', deviceCapsEmpty:'هنوز گوشی جفت‌شده‌ای نیست.',
- updates:'بررسی به‌روزرسانی', updatesDesc:'نسخه‌های جدید از انتشارهای گیت‌هاب', version:'نسخه', checkNow:'بررسی کن', checking:'در حال بررسی…', uptodate:'به‌روز هستید', updateAvailable:'نسخه جدید موجود است', checkFailed:'بررسی ناموفق بود', checkOffline:'اتصال اینترنت را بررسی کنید', autoCheck:'بررسی خودکار هنگام اجرا', whatsnew:'تازه‌ها', updated:'Lynko به‌روز شد', download:'دانلود', downloading:'در حال دانلود…', installing:'در حال نصب — Lynko دوباره باز می‌شود', downloadFailed:'دانلود ناموفق بود', later:'بعداً', published:'انتشار',
- quality:'کیفیت آینه', qualityDesc:'بدون راه‌اندازی دوباره، زنده اعمال می‌شود. در شبکه شلوغ گوشی همچنان خودکار کیفیت را پایین می‌آورد.', q_eco:'کم‌مصرف', q_balanced:'متعادل', q_sharp:'تیز', q_native:'بومی',
- shareOfferTitle:'{alias} می‌خواهد {n} فایل برایتان بفرستد', shareSaveHint:'فایل‌ها در پوشه «Downloads» ذخیره می‌شوند. فایل موجود جایگزین نمی‌شود.',
-  desktopControl:'کنترل دسکتاپ', copyCode:'کپی کد', otpToast:'کد یک‌بارمصرف', copied:'کد در کلیپ‌bورد کپی شد', dismiss:'بستن اعلان',
- shareDecline:'رد کردن', shareAccept:'پذیرفتن', shareClose:'بستن',
- shareReceiving:'دریافت فایل‌ها', shareFiles:'فایل‌ها: {curr} / {total}', shareSize:'حجم: {curr} / {total}', shareSpeed:'سرعت: {speed}/ث',
- shareWaiting:'در انتظار پاسخ…', shareFinished:'پایان', shareFinishedError:'پایان با خطا', shareCanceled:'لغو توسط فرستنده',
- shareQ:'صف', shareSkip:'رد شده', shareErr:'خطا', shareDone:'انجام شد', shareSending:'در حال ارسال',
- shareHistory:'تاریخچه', shareOpenFolder:'باز کردن پوشه', shareDeleteHistory:'پاک کردن تاریخچه', shareEmptyHistory:'تاریخچه خالی است.', sharePickRecipient:'برای ارسال، ابتدا گوشی گیرنده را انتخاب کنید', shareSendingTo:'گیرنده: {name}',
- shareTarget:'ارسال به', shareTargetNone:'هیچ گوشی‌ای متصل نیست', shareConnected:'متصل',
- shareSameWifi:'مطمئن شوید گوشی روی همان شبکه وای‌فای است.', shareTroubleshoot:'عیب‌یابی',
-   phoneNav:'گوشی', phoneOffline:'گوشی متصل نیست', phoneNoGrant:'این گوشی این مجوز را نداده است', phoneNotConnected:'برای استفاده از این ابزارها یک گوشی متصل کنید.',
-   phoneMessages:'پیام‌ها', phoneCalls:'تماس‌ها', phoneMedia:'رسانه', phonePhotos:'عکس‌ها', phoneBack:'بازگشت', phoneThreadEmpty:'هنوز گفتگویی نیست.', phoneMsgEmpty:'پیامی در این گفتگو نیست.', phoneCompose:'نوشتن پیام', phoneSend:'ارسال',
-   phoneCallEmpty:'تماس اخیری نیست.', phoneMediaEmpty:'چیزی روی گوشی در حال پخش نیست.', phonePhotoEmpty:'عکسی در پوشه دوربین نیست.', phoneMore:'بیشتر', phoneSave:'ذخیره', phoneClose:'بستن',
-   phoneKindIncoming:'ورودی', phoneKindOutgoing:'خروجی', phoneKindMissed:'بی‌پاسخ', phoneKindRejected:'رد شده', phoneKindBlocked:'مسدود', phoneKindVoicemail:'پیام صوتی',
-   phoneRinging:'در حال زنگ', phoneInCall:'در حال مکالمه',
-   phoneRing:'زنگ زدن به گوشی', phoneRingStop:'قطع زنگ', phoneCall:'تماس', phonePlay:'پخش', phonePause:'توقف', phoneNext:'بعدی', phonePrev:'قبلی',
- };
-const zh: Record<keyof typeof en,string> = {
-  health:'连接状态', unknown:'未报告', disconnected:'已断开', unavailable:'手机不支持', idle:'采集已停止', waiting:'尚未收到画面', stalled:'超过 5 秒没有画面', live:'正在接收画面', locked:'手机屏幕关闭或已锁定',
-  lastFrame:'上次收到画面', never:'本次会话无', control:'手机输入服务', ready:'就绪', needsControl:'请在手机的辅助功能设置中启用 Lynko', refresh:'刷新手机状态', healthHint:'画面时间来自收到的 LV1 图像，而非连接心跳。画面静止或锁屏时可能停止更新，但连接不会中断。', trust:'桌面端功能控制', trustHint:'这些选项只作用于桌面界面，不涉及手机权限或安全隔离。配对会记住设备；HTTP 和 WebSocket 流量未加密。请使用可信网络。',
-  deviceCapsTitle:'每台手机的独立功能', deviceCapsHint:'每台已配对的手机保留各自的开关。敏感功能（镜像、音频、桌面控制）在您允许之前保持关闭。', deviceCapsEmpty:'还没有已配对的手机。', desktopControl:'桌面控制', copyCode:'复制验证码', otpToast:'一次性验证码', copied:'验证码已复制到剪贴板', dismiss:'关闭通知',
-  screen:'镜像请求与显示', input:'远程键盘与指针', clipboard:'剪贴板访问', files:'文件发送', notifications:'通知显示与回复', audio:'手机音频播放', privacy:'通知隐私', hidePreview:'隐藏标题和内容', privacyHint:'过滤在写入本地历史和 Windows 通知之前完成。更改也会删除现有的本地预览；隐藏的内容无法恢复，手机仍可能发送它。',
-  blockedApps:'已屏蔽的应用标识', block:'屏蔽应用', unblock:'取消屏蔽', appPlaceholder:'精确的应用标识', hidden:'预览已隐藏', clear:'清除本地历史', queued:'排队中', sending:'发送中 / 等待手机确认', sent:'已发送',
-  failed:'失败', cancelled:'已取消', retry:'重试', cancel:'取消排队', queueHint:'一次只能发送一个文件。重试会再次向手机请求。正在上传的文件无法在此取消，排队中的可以。进度按已读取字节计算，而非手机确认。', queuePaused:'队列正在等待原手机及文件发送功能开启。', fit:'适应', fill:'填充（裁剪）', top:'窗口置顶',
-  theme:'主题', themeSystem:'跟随系统', themeDark:'深色', themeLight:'浅色',
-  animations:'界面动画', motionHint:'可选的界面效果；系统的“减少动态效果”始终优先。', forgetConfirm:'忘记这台已配对的手机？当前连接会断开。', confirm:'忘记手机', cancelAction:'保留手机', disabled:'已被桌面端功能控制禁用', error:'操作失败', seconds:'秒前', hotkeys:'全局快捷键',
-  hotkeysHint:'即使 Lynko 在后台也生效。Ctrl+Shift+L 显示或隐藏窗口，Ctrl+Shift+M 切换镜像。两者默认均未占用——如与其他应用冲突，请另选。', hotkeyConflict:'Lynko 无法占用该快捷键，已被其他应用使用。在释放之前快捷键保持关闭。', updates:'检查更新', updatesDesc:'来自 GitHub Releases 的新版本', version:'版本', checkNow:'立即检查', checking:'正在检查…', uptodate:'已是最新版本', updateAvailable:'有可用更新',
-  checkFailed:'检查失败', checkOffline:'请检查网络连接', autoCheck:'启动时自动检查', whatsnew:'更新内容', updated:'Lynko 已更新', download:'下载', downloading:'正在下载…', installing:'正在安装 — Lynko 将重新启动', downloadFailed:'下载失败', later:'稍后', published:'发布于', quality:'镜像质量',
-  qualityDesc:'无需重启采集即可生效。网络繁忙时，手机仍会自动降低质量。', q_eco:'省电', q_balanced:'均衡', q_sharp:'清晰', q_native:'原始', shareOfferTitle:'{alias} 想向你发送 {n} 个文件', shareSaveHint:'文件会保存到“下载”文件夹，同名文件不会被覆盖。', shareDecline:'拒绝', shareAccept:'接受',
-  shareClose:'关闭', shareReceiving:'正在接收文件', shareFiles:'文件：{curr} / {total}', shareSize:'大小：{curr} / {total}', shareSpeed:'速度：{speed}/秒', shareWaiting:'等待对方响应…', shareFinished:'已完成', shareFinishedError:'完成但有错误', shareCanceled:'已由发送方取消',
-  shareQ:'队列', shareSkip:'已跳过', shareErr:'错误', shareDone:'完成', shareSending:'发送中', shareHistory:'历史记录', shareOpenFolder:'打开文件夹', shareDeleteHistory:'删除历史记录', shareEmptyHistory:'历史记录为空。',
-  phoneNav:'手机', phoneOffline:'手机未连接', phoneNoGrant:'该手机未授予此权限', phoneNotConnected:'连接手机后使用这些工具。',
-  phoneMessages:'短信', phoneCalls:'通话', phoneMedia:'媒体', phonePhotos:'照片', phoneBack:'返回', phoneThreadEmpty:'还没有会话。', phoneMsgEmpty:'此会话没有消息。', phoneCompose:'输入消息', phoneSend:'发送',
-  phoneCallEmpty:'没有最近通话。', phoneMediaEmpty:'手机上当前没有播放内容。', phonePhotoEmpty:'相机文件夹里没有照片。', phoneMore:'加载更多', phoneSave:'保存', phoneClose:'关闭',
-  phoneKindIncoming:'来电', phoneKindOutgoing:'去电', phoneKindMissed:'未接', phoneKindRejected:'已拒绝', phoneKindBlocked:'已拦截', phoneKindVoicemail:'语音留言',
-   phoneRinging:'响铃中', phoneInCall:'通话中',
-  phoneRing:'让手机响铃提示', phoneRingStop:'停止提示', phoneCall:'拨打', phonePlay:'播放', phonePause:'暂停', phoneNext:'下一个', phonePrev:'上一个',
-  sharePickRecipient:'选择接收文件的手机', shareSendingTo:'接收方：{name}', shareTarget:'发送至', shareTargetNone:'未连接手机', shareConnected:'已连接', shareSameWifi:'请确认手机连接到同一 Wi-Fi 网络。', shareTroubleshoot:'疑难解答',
+import en from './copy/en.json';
+import fa from './copy/fa.json';
+import zh from './copy/zh.json';
+import fr from './copy/fr.json';
+import de from './copy/de.json';
+import es from './copy/es.json';
+import it from './copy/it.json';
+import pt from './copy/pt.json';
+import ru from './copy/ru.json';
+import ar from './copy/ar.json';
+import hi from './copy/hi.json';
+import ja from './copy/ja.json';
+import ko from './copy/ko.json';
+import tr from './copy/tr.json';
+import nl from './copy/nl.json';
+import pl from './copy/pl.json';
+import id from './copy/id.json';
+import vi from './copy/vi.json';
+import uk from './copy/uk.json';
+
+const tables: Record<Lang, Record<string, string>> = {
+  en, fa, zh, fr, de, es, it, pt, ru, ar, hi, ja, ko, tr, nl, pl, id, vi, uk,
 };
+
 export type EnhancementKey = keyof typeof en;
-export const text = (lang:Lang, key:EnhancementKey) => (lang === 'fa' ? fa : lang === 'zh' ? zh : en)[key];
+
+export const text = (lang: Lang, key: EnhancementKey) => tables[lang]?.[key] || en[key];

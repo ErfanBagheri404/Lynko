@@ -1,7 +1,7 @@
 <resources>
 <string name="nav_settings">Paramètres</string>
 <string name="language">Langue</string>
-<string name="language_hint">S'applique uniquement à Lynko.</string>
+<string name="language_hint">S\'applique uniquement à Lynko.</string>
 <string name="sec_general">Général</string>
 <string name="sec_device">Appareil</string>
 <string name="sec_about">À propos</string>

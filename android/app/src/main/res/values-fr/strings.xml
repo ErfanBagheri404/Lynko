@@ -1,12 +1,12 @@
 <resources>
     <string name="app_name">Lynko</string>
     <string name="app_tagline">votre téléphone, sur votre bureau</string>
-    <string name="accessibility_service_description">Lynko utilise ceci pour recevoir les commandes d'appui et de balayage de votre bureau appairé.</string>
+    <string name="accessibility_service_description">Lynko utilise ceci pour recevoir les commandes d\'appui et de balayage de votre bureau appairé.</string>
     <string name="nav_home">Accueil</string>
     <string name="nav_screen">Partage</string>
-    <string name="interface_animations">Animations de l'interface</string>
-    <string name="motion_on">Animations de l'interface activées</string>
-    <string name="motion_off">Animations de l'interface désactivées</string>
+    <string name="interface_animations">Animations de l\'interface</string>
+    <string name="motion_on">Animations de l\'interface activées</string>
+    <string name="motion_off">Animations de l\'interface désactivées</string>
     <string name="section_signal">SIGNAL</string>
     <string name="requires">REQUIS</string>
     <string name="section_start">DÉMARRER</string>
@@ -18,16 +18,16 @@
     <string name="fps_zero">0 fps</string>
     <string name="prep_title">Quelques réglages, une fois.</string>
     <string name="prep_lede">Votre ordinateur les demandera de toute façon. Réglez-les maintenant et la pièce fonctionnera.</string>
-    <string name="prep_taps">Autoriser l'ordinateur à appuyer</string>
+    <string name="prep_taps">Autoriser l\'ordinateur à appuyer</string>
     <string name="prep_taps_sub">Appuis, balayages et touches, seulement pendant la liaison.</string>
     <string name="prep_mirror">Refléter cet écran</string>
     <string name="prep_mirror_sub">Vous confirmerez le partage à chaque session.</string>
     <string name="prep_mirror_chip">Par session</string>
     <string name="prep_awake">Rester actif pendant la liaison</string>
-    <string name="prep_awake_sub">Empêche la liaison de se couper lorsque l'écran se met en veille.</string>
+    <string name="prep_awake_sub">Empêche la liaison de se couper lorsque l\'écran se met en veille.</string>
     <string name="prep_notif">Notifications</string>
     <string name="prep_notif_sub">Les messages de votre ordinateur, en vraies notifications.</string>
-    <string name="prep_waiting">En attente d'Android…</string>
+    <string name="prep_waiting">En attente d\'Android…</string>
     <string name="prep_turn_on">Activer %1$d éléments</string>
     <string name="prep_turn_on_1">Activer 1 élément</string>
     <string name="prep_continue">Continuer</string>
@@ -44,7 +44,7 @@
     <string name="home_hint">Même Wi-Fi · application de bureau requise</string>
     <string name="step_1">Démarrer Lynko sur ce téléphone</string>
     <string name="step_2">Saisir le PIN affiché sur votre bureau</string>
-    <string name="step_3">Miroir, partage et contrôle depuis l'application</string>
+    <string name="step_3">Miroir, partage et contrôle depuis l\'application</string>
     <string name="how_it_works">COMMENT ÇA MARCHE</string>
     <string name="update_check">Rechercher des mises à jour</string>
     <string name="update_desc">Nouvelles versions depuis les releases GitHub</string>
@@ -58,10 +58,10 @@
     <string name="update_downloading">Téléchargement…</string>
     <string name="update_later">Plus tard</string>
     <string name="update_published">Publié</string>
-    <string name="update_allow_sources">Lynko nécessite l'autorisation d'installer des applications depuis cette source. Activez-la, puis touchez Télécharger à nouveau.</string>
+    <string name="update_allow_sources">Lynko nécessite l\'autorisation d\'installer des applications depuis cette source. Activez-la, puis touchez Télécharger à nouveau.</string>
     <string name="update_open_settings">Ouvrir les paramètres</string>
     <string name="update_install_failed">Échec du téléchargement</string>
-    <string name="update_verify_failed">La mise à jour est endommagée ou n'est pas un paquet Lynko. Essayez de la télécharger à nouveau.</string>
+    <string name="update_verify_failed">La mise à jour est endommagée ou n\'est pas un paquet Lynko. Essayez de la télécharger à nouveau.</string>
     <string name="update_signer_mismatch">Cette copie de Lynko a été installée depuis une version signée avec une autre clé (par exemple un build de débogage local), elle ne peut donc pas être mise à jour sur place. Désinstallez Lynko une fois, puis réinstallez cette version.</string>
     <string name="update_download_too_large">La mise à jour est trop volumineuse pour être téléchargée en toute sécurité par Lynko.</string>
 </resources>

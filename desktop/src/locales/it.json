@@ -59,7 +59,7 @@
     "share_sending": "Invio in corso…",
     "share_verifying": "In attesa che il desktop verifichi e salvi…",
     "share_sent": "File salvato sul desktop",
-    "share_failed": "Invio fallito: {e}",
+    "share_failed": "Trasferimento non riuscito",
     "share_declined": "Rifiutato sul desktop",
     "share_disconnected": "Desktop disconnesso",
     "share_timeout": "Trasferimento scaduto",

@@ -230,7 +230,11 @@ class MainActivity : AppCompatActivity() {
         val activeTag = AppCompatDelegate.getApplicationLocales().toLanguageTags()
             .ifEmpty { resources.configuration.locales[0].toLanguageTag() }
         fun norm(tag: String) = when {
-            tag.startsWith("zh") -> "zh"
+            // Simplified and Traditional are distinct bundles: collapsing both
+            // to "zh" made the zh-Hans chip a dead no-op under a zh-TW system.
+            tag.startsWith("zh") && (tag.contains("Hant") ||
+                tag.substringAfter('-', "").uppercase() in setOf("TW", "HK", "MO")) -> "zh-Hant"
+            tag.startsWith("zh") -> "zh-Hans"
             tag.startsWith("in") -> "id"
             else -> tag.substringBefore('-')
         }
@@ -257,6 +261,9 @@ class MainActivity : AppCompatActivity() {
                     Haptics.tap(it)
                     if (norm(tag) != activeLang) {
                         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+                        // The foreground service outlives the activity and keeps its own Loc
+                        // copy: repaint the notification now or it stays in the old language.
+                        LinkService.refreshLocale(this@MainActivity)
                     }
                 }
             }

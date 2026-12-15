@@ -80,8 +80,7 @@ export function IncomingShare({lang}:{lang:Lang}) {
 // flex column that squeezed the whole app.
 export function ShareHistory({lang}:{lang:Lang}) {
  const [hist,setHist]=useState<HistoryEntry[]|null>(null);
- const fa=lang==='fa';
- const dl=fa?'fa-IR':lang==='zh'?'zh-CN':'en-US';
+ const dl=lang==='fa'?'fa-IR':lang==='zh'?'zh-CN':lang;
  const T=(k:EnhancementKey)=>text(lang,k);
  const open=async(path:string)=>{try{await invoke('reveal_path',{path});}catch(e){}};
  const loadHist=useCallback(()=>{void invoke<HistoryEntry[]>('history_list').then(setHist).catch(()=>setHist([]));},[]);

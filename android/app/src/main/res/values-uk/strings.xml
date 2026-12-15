@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Lynko</string>
     <string name="app_tagline">твій телефон на робочому столі</string>
-    <string name="accessibility_service_description">Lynko використовує це для отримання команд дотику й свайпу зі сполученого комп'ютера.</string>
+    <string name="accessibility_service_description">Lynko використовує це для отримання команд дотику й свайпу зі сполученого комп\'ютера.</string>
     <string name="nav_home">Головна</string>
     <string name="nav_screen">Обмін</string>
     <string name="interface_animations">Анімації інтерфейсу</string>
@@ -17,16 +17,16 @@
     <string name="screen_start">Почати дзеркалення</string>
     <string name="fps_zero">0 кадр/с</string>
     <string name="prep_title">Кілька речей, один раз.</string>
-    <string name="prep_lede">Комп'ютер усе одно їх попросить. Налаштуйте зараз — і все просто працює.</string>
-    <string name="prep_taps">Дозволити комп'ютеру натискати</string>
-    <string name="prep_taps_sub">Дотики, свайпи й клавіші — лише поки є зв'язок.</string>
+    <string name="prep_lede">Комп\'ютер усе одно їх попросить. Налаштуйте зараз — і все просто працює.</string>
+    <string name="prep_taps">Дозволити комп\'ютеру натискати</string>
+    <string name="prep_taps_sub">Дотики, свайпи й клавіші — лише поки є зв\'язок.</string>
     <string name="prep_mirror">Дзеркалити цей екран</string>
     <string name="prep_mirror_sub">Ви підтверджуєте показ у кожному сеансі.</string>
     <string name="prep_mirror_chip">Щосеансу</string>
-    <string name="prep_awake">Не спати під час зв'язку</string>
-    <string name="prep_awake_sub">Зв'язок не обірветься, коли екран згасне.</string>
+    <string name="prep_awake">Не спати під час зв\'язку</string>
+    <string name="prep_awake_sub">Зв\'язок не обірветься, коли екран згасне.</string>
     <string name="prep_notif">Сповіщення</string>
-    <string name="prep_notif_sub">Повідомлення з комп'ютера як справжні сповіщення.</string>
+    <string name="prep_notif_sub">Повідомлення з комп\'ютера як справжні сповіщення.</string>
     <string name="prep_waiting">Чекаємо на Android…</string>
     <string name="prep_turn_on">Увімкнути %1$d</string>
     <string name="prep_turn_on_1">Увімкнути 1</string>
@@ -41,9 +41,9 @@
     <string name="prep_theme_light">Світла</string>
     <string name="prep_state_on">увімк.</string>
     <string name="prep_state_off">вимк.</string>
-    <string name="home_hint">Та сама Wi‑Fi · потрібна комп'ютерна програма</string>
+    <string name="home_hint">Та сама Wi‑Fi · потрібна комп\'ютерна програма</string>
     <string name="step_1">Запустіть Lynko на цьому телефоні</string>
-    <string name="step_2">Введіть PIN, показаний на комп'ютері</string>
+    <string name="step_2">Введіть PIN, показаний на комп\'ютері</string>
     <string name="step_3">Дзеркальте, діліться й керуйте з програми</string>
     <string name="how_it_works">ЯК ЦЕ ПРАЦЮЄ</string>
     <string name="update_check">Перевірити оновлення</string>

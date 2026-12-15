@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import iconUrl from "../../src-tauri/icons/128x128.png";
-import type { Lang } from "../locales";
+import { type Lang, isRTL } from "../locales";
 import { text } from "./strings";
 import { type UpdateInfo, autoCheck, markSeen, seenVersion, setAutoCheck, useUpdateCheck } from "./updater";
 
@@ -149,7 +149,7 @@ function UpdateModal({ lang, info, onClose }: { lang: Lang; info: UpdateInfo; on
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="updm"
-        dir={rtl ? "rtl" : "ltr"}
+        dir={isRTL(lang) ? "rtl" : "ltr"}
         onClick={(e) => e.stopPropagation()}
         role="dialog" aria-modal="true" aria-label={gt(lang, "whatsnew")}
       >

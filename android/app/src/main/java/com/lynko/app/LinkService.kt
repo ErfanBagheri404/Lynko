@@ -45,6 +45,14 @@ class LinkService : Service() {
                 private const val PIN_KEY = "pair_pin"
 
                 /** Idempotent: generate + persist the PIN only on first run. */
+                /** Re-read the locale bundle and repaint the tray notification. */
+                fun refreshLocale(ctx: Context) {
+                    try {
+                        ctx.startService(Intent(ctx, LinkService::class.java)
+                            .putExtra("refresh_locale", true))
+                    } catch (_: Exception) {}
+                }
+
                 fun ensurePin(ctx: Context): String {
                     if (PIN.length == 4) return PIN
                     synchronized(this) {
@@ -1310,6 +1318,7 @@ class LinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // START_STICKY: if the system kills us (memory / MIUI task-swipe),
         // recreate the service so the desktop link + mDNS survive.
+        if (intent?.getBooleanExtra("refresh_locale", false) == true) Loc.init(this)
         startForeground()
         PhoneState.attach(applicationContext)
         if (intent?.getBooleanExtra("start_mirror", false) == true) startLocalMirror()

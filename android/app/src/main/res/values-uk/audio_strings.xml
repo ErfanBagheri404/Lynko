@@ -1,6 +1,6 @@
 <resources>
     <string name="audio_permission">Дозволити звук відтворення</string>
     <string name="audio_permission_hint">Android вимагає дозвіл на запис, щоб захоплювати звук відтворення програм. Lynko використовує захоплення відтворення, а не мікрофон. Деякі програми блокують захоплення.</string>
-    <string name="audio_permission_granted">Дозвіл на звук надано. Натисніть «Звук» на комп'ютері.</string>
+    <string name="audio_permission_granted">Дозвіл на звук надано. Натисніть «Звук» на комп\'ютері.</string>
     <string name="audio_permission_denied">Доступ до звуку відхилено. Його можна ввімкнути в дозволах програми Android.</string>
 </resources>

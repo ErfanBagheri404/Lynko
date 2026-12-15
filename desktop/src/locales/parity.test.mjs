@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 
 const here = new URL('./', import.meta.url);
 const en = JSON.parse(readFileSync(new URL('en.json', here), 'utf8'));
+const holes = (v) => (v.match(/\{\w+\}/g) || []).sort();
 
 // Every bundle in desktop/src/locales is a supported language. Adding a JSON
 // file without wiring LANGS is caught by the type-check build; this test guards
@@ -28,6 +29,8 @@ for (const lang of langs) {
       for (const key of Object.keys(entries)) {
         assert.equal(typeof bundle[section]?.[key], 'string', `Missing ${lang} translation: ${section}.${key}`);
         assert.ok(bundle[section][key].trim(), `Empty ${lang} translation: ${section}.${key}`);
+        assert.deepEqual(holes(bundle[section][key]), holes(entries[key]),
+          `Placeholder mismatch ${lang}: ${section}.${key}`);
       }
     }
   });
@@ -51,13 +54,15 @@ test('phone bundles match the desktop bundles word for word', () => {
 test('every Android res locale translates all default strings', () => {
   const resDir = new URL('../../../android/app/src/main/res/', import.meta.url);
   const read = (dir) => {
-    const names = new Set();
+    const strings = new Map();
     for (const file of readdirSync(new URL(dir, resDir))) {
       if (!file.endsWith('.xml')) continue;
       const xml = readFileSync(new URL(`${dir}${file}`, resDir), 'utf8');
-      for (const m of xml.matchAll(/<string name="([^"]+)"/g)) names.add(m[1]);
+      for (const m of xml.matchAll(/<string name="([^"]+)"[^>]*>([\s\S]*?)<\/string>/g)) {
+        strings.set(m[1], m[2]);
+      }
     }
-    return names;
+    return strings;
   };
   const resDirFor = (lang) =>
     lang === 'zh' ? 'values-b+zh+Hans/' : lang === 'id' ? 'values-in/' : `values-${lang}/`;
@@ -65,8 +70,27 @@ test('every Android res locale translates all default strings', () => {
   for (const lang of langs) {
     const dir = resDirFor(lang);
     const translated = read(dir);
-    for (const name of defaults) {
+    for (const name of defaults.keys()) {
       assert.ok(translated.has(name), `Missing ${dir} string: ${name}`);
+      assert.ok(translated.get(name).trim(), `Empty ${dir} string: ${name}`);
+    }
+  }
+});
+
+// The desktop panel copy (enhancements/copy) ships one bundle per language.
+// Extra keys silently win over a fallback, missing ones leak English, so the
+// key set and every {placeholder} must match the English source.
+test('enhancement copy bundles match the English keys and placeholders', () => {
+  const dir = new URL('../enhancements/copy/', import.meta.url);
+  const en = JSON.parse(readFileSync(new URL('en.json', dir), 'utf8'));
+  const enKeys = Object.keys(en).sort();
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith('.json') || file === 'en.json') continue;
+    const bundle = JSON.parse(readFileSync(new URL(file, dir), 'utf8'));
+    assert.deepEqual(Object.keys(bundle).sort(), enKeys, `${file} keys differ from en.json`);
+    for (const key of enKeys) {
+      assert.ok(bundle[key] && bundle[key].trim(), `${file} has an empty value for ${key}`);
+      assert.deepEqual(holes(bundle[key]), holes(en[key]), `${file} placeholders differ for ${key}`);
     }
   }
 });

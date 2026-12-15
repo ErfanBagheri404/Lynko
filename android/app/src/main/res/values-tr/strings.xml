@@ -10,7 +10,7 @@
     <string name="section_signal">SİNYAL</string>
     <string name="requires">GEREKLİ</string>
     <string name="section_start">BAŞLAT</string>
-    <string name="start">Lynko'yu başlat</string>
+    <string name="start">Lynko\'yu başlat</string>
     <string name="not_running">Çalışmıyor</string>
     <string name="section_screen">EKRAN</string>
     <string name="screen_state_idle">boşta</string>
@@ -42,8 +42,8 @@
     <string name="prep_state_on">açık</string>
     <string name="prep_state_off">kapalı</string>
     <string name="home_hint">Aynı Wi‑Fi · masaüstü uygulaması gerekli</string>
-    <string name="step_1">Lynko'yu bu telefonda başlat</string>
-    <string name="step_2">Masaüstünde gösterilen PIN'i gir</string>
+    <string name="step_1">Lynko\'yu bu telefonda başlat</string>
+    <string name="step_2">Masaüstünde gösterilen PIN\'i gir</string>
     <string name="step_3">Uygulamadan yansıt, paylaş ve denetle</string>
     <string name="how_it_works">NASIL ÇALIŞIR</string>
     <string name="update_check">Güncellemeleri denetle</string>
@@ -58,10 +58,10 @@
     <string name="update_downloading">İndiriliyor…</string>
     <string name="update_later">Sonra</string>
     <string name="update_published">Yayımlandı</string>
-    <string name="update_allow_sources">Lynko'nun bu kaynaktan uygulama kurması için izin gerekir. Aç, sonra yeniden İndir'e dokun.</string>
+    <string name="update_allow_sources">Lynko\'nun bu kaynaktan uygulama kurması için izin gerekir. Aç, sonra yeniden İndir\'e dokun.</string>
     <string name="update_open_settings">Ayarları aç</string>
     <string name="update_install_failed">İndirme başarısız</string>
     <string name="update_verify_failed">Güncelleme indirmesi bozuk veya bir Lynko paketi değil. Yeniden indirmeyi dene.</string>
-    <string name="update_signer_mismatch">Bu Lynko kopyası farklı bir anahtarla imzalanmış bir derlemeden (örneğin yerel hata ayıklama derlemesi) kurulmuş, bu yüzden yerinde güncellenemez. Lynko'yu bir kez kaldır, sonra bu sürümü yeniden kur.</string>
-    <string name="update_download_too_large">Güncelleme, Lynko'nun güvenle indirebileceğinden büyük.</string>
+    <string name="update_signer_mismatch">Bu Lynko kopyası farklı bir anahtarla imzalanmış bir derlemeden (örneğin yerel hata ayıklama derlemesi) kurulmuş, bu yüzden yerinde güncellenemez. Lynko\'yu bir kez kaldır, sonra bu sürümü yeniden kur.</string>
+    <string name="update_download_too_large">Güncelleme, Lynko\'nun güvenle indirebileceğinden büyük.</string>
 </resources>
