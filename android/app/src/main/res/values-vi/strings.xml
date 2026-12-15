@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">Lynko</string>
+    <string name="app_tagline">điện thoại của bạn, trên máy tính của bạn</string>
+    <string name="accessibility_service_description">Lynko dùng để nhận lệnh chạm và vuốt từ máy tính đã ghép nối.</string>
+    <string name="nav_home">Trang chủ</string>
+    <string name="nav_screen">Chia sẻ</string>
+    <string name="interface_animations">Hiệu ứng giao diện</string>
+    <string name="motion_on">Hiệu ứng giao diện bật</string>
+    <string name="motion_off">Hiệu ứng giao diện tắt</string>
+
+    <!-- Home-tab section lanes -->
+    <string name="section_signal">TÍN HIỆU</string>
+    <string name="requires">YÊU CẦU</string>
+    <string name="section_start">BẮT ĐẦU</string>
+    <string name="start">Bắt đầu Lyn</string>
+    <string name="not_running">Chưa chạy</string>
+
+    <!-- Screen tab -->
+    <string name="section_screen">MÀN HÌNH</string>
+    <string name="screen_state_idle">idle</string>
+    <string name="screen_start">Bắt đầu phản chiếu</string>
+    <string name="fps_zero">0 fps</string>
+
+    <!-- First-run prep screen -->
+    <string name="prep_title">Vài thứ, một lần.</string>
+    <string name="prep_lede">Máy tính sẽ yêu cầu những thứ này anyway. Bật ngay và mọi thứ hoạt động.</string>
+    <string name="prep_taps">Để máy tính chạm</string>
+    <string name="prep_taps_sub">Chạm, vuốt và phím, chỉ khi đang liên kết.</string>
+    <string name="prep_mirror">Phản chiếu màn hình này</string>
+    <string name="prep_mirror_sub">Bạn sẽ xác nhận chia sẻ mỗi phiên.</string>
+    <string name="prep_mirror_chip">Mỗi phiên</string>
+    <string name="prep_awake">Giữ hoạt động khi liên kết</string>
+    <string name="prep_awake_sub">Ngăn liên kết bị gián đoạn khi màn hình tắt.</string>
+    <string name="prep_notif">Thông báo</string>
+    <string name="prep_notif_sub">Tin nhắn từ máy tính, như thông báo thật.</string>
+    <string name="prep_waiting">Đang chờ Android…</string>
+    <string name="prep_turn_on">Bật %1$d thứ</string>
+    <string name="prep_turn_on_1">Bật 1 thứ</string>
+    <string name="prep_continue">Tiếp tục</string>
+    <string name="prep_note">%1$d/3 bật · phần còn lại có thể đợi</string>
+    <string name="prep_entry">Chuẩn bị điện thoại</string>
+    <string name="prep_back">Quay lại</string>
+    <string name="prep_theme">Giao diện</string>
+    <string name="prep_theme_sub">Theo hệ thống, hoặc chọn sáng hoặc tối.</string>
+    <string name="prep_theme_system">Hệ thống</string>
+    <string name="prep_theme_dark">Tối</string>
+    <string name="prep_theme_light">Sáng</string>
+    <string name="prep_state_on">bật</string>
+    <string name="prep_state_off">tắt</string>
+    <string name="home_hint">Cùng Wi-Fi · cần máy tính</string>
+    <string name="step_1">Bắt đầu Lynko trên điện thoại này</string>
+    <string name="step_2">Nhập PIN hiển thị trên máy tính</string>
+    <string name="step_3">Phản chiếu, chia sẻ và điều khiển từ app</string>
+    <string name="how_it_works">CÁCH HOẠT ĐỘNG</string>
+    <string name="update_check">Kiểm tra cập nhật</string>
+    <string name="update_desc">Phiên bản mới từ GitHub Releases</string>
+    <string name="update_checking">Đang kiểm tra…</string>
+    <string name="update_uptodate">Bạn đã phiên bản mới nhất</string>
+    <string name="update_available">Có bản cập nhật</string>
+    <string name="update_failed">Kiểm tra thất bại</string>
+    <string name="update_title">Có bản cập nhật</string>
+    <string name="update_whatsnew">Có gì mới</string>
+    <string name="update_download">Tải xuống</string>
+    <string name="update_downloading">Đang tải xuống…</string>
+    <string name="update_later">Để sau</string>
+    <string name="update_published">Đã đăng</string>
+    <string name="update_allow_sources">Lynko cần quyền cài đặt ứng dụng từ nguồn này. Bật nó lên, rồi nhấn Tải xuống lần nữa.</string>
+    <string name="update_open_settings">Mở cài đặt</string>
+    <string name="update_install_failed">Tải xuống thất bại</string>
+    <string name="update_verify_failed">Bản cập nhật tải về bị hỏng hoặc không phải gói Lynko. Hãy thử tải lại.</string>
+    <string name="update_signer_mismatch">Bản này của Lynko được cài từ một bản build ký bằng khóa khác (ví dụ bản debug cục bộ), nên không thể cập nhật tại chỗ. Hãy gỡ Lynko một lần, rồi cài lại bản này.</string>
+    <string name="update_download_too_large">Bản cập nhật lớn hơn khả năng tải an toàn của Lynko.</string>
+</resources>

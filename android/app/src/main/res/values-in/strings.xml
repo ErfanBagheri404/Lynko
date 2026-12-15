@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">Lynko</string>
+    <string name="app_tagline">ponselmu, di komputermu</string>
+    <string name="accessibility_service_description">Lynko menggunakan layanan ini untuk menerima perintah sentuh dan geser dari komputer yang dipasangkan.</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_screen">Berbagi</string>
+    <string name="interface_animations">Animasi antarmuka</string>
+    <string name="motion_on">Animasi antarmuka diaktifkan</string>
+    <string name="motion_off">Animasi antarmuka dinonaktifkan</string>
+
+    <!-- Home-tab section lanes -->
+    <string name="section_signal">Sinyal</string>
+    <string name="requires">Memerlukan</string>
+    <string name="section_start">Mulai</string>
+    <string name="start">Mulai Lynko</string>
+    <string name="not_running">Tidak berjalan</string>
+
+    <!-- Screen tab -->
+    <string name="section_screen">Layar</string>
+    <string name="screen_state_idle">Diam</string>
+    <string name="screen_start">Mulai mencerminkan</string>
+    <string name="fps_zero">0 frame</string>
+
+    <!-- First-run prep screen -->
+    <string name="prep_waiting">Menunggu Android…</string>
+    <string name="prep_turn_on">Aktifkan %1$d hal</string>
+    <string name="prep_turn_on_1">Aktifkan 1 hal</string>
+    <string name="prep_continue">Lanjutkan</string>
+    <string name="prep_note">%1$d dari 3 aktif · sisanya bisa menunggu</string>
+    <string name="prep_entry">Siapkan ponsel ini</string>
+    <string name="prep_back">Kembali</string>
+    <string name="prep_theme">Tema</string>
+    <string name="prep_theme_sub">Cocokkan dengan sistem, atau pilih terang/gelap.</string>
+    <string name="prep_theme_system">Sistem</string>
+    <string name="prep_theme_dark">Gelap</string>
+    <string name="prep_theme_light">Terang</string>
+    <string name="prep_state_on">aktif</string>
+    <string name="prep_state_off">mati</string>
+    <string name="home_hint">Wi-Fi yang sama · aplikasi komputer diperlukan</string>
+    <string name="step_1">Mulai Lynko di ponsel ini</string>
+    <string name="step_2">Masukkan PIN yang ditampilkan di komputermu</string>
+    <string name="step_3">Cerminkan, bagikan, dan kendalikan dari aplikasi</string>
+
+    <string name="how_it_works">CARA KERJA</string>
+    <string name="prep_title">Beberapa hal, sekali saja.</string>
+    <string name="prep_lede">Komputermu akan memintanya juga. Atur sekarang dan semuanya langsung berjalan.</string>
+    <string name="prep_taps">Izinkan komputer menekan</string>
+    <string name="prep_taps_sub">Ketukan, geser, dan tombol, hanya saat terhubung.</string>
+    <string name="prep_mirror">Cerminkan layar ini</string>
+    <string name="prep_mirror_sub">Kamu akan mengonfirmasi berbagi tiap sesi.</string>
+    <string name="prep_mirror_chip">Per sesi</string>
+    <string name="prep_awake">Tetap bangun saat terhubung</string>
+    <string name="prep_awake_sub">Mencegah koneksi mati saat layar tidur.</string>
+    <string name="prep_notif">Notifikasi</string>
+    <string name="prep_notif_sub">Pesan komputermu sebagai notifikasi sungguhan.</string>
+    <string name="update_check">Periksa pembaruan</string>
+    <string name="update_desc">Versi baru dari rilis GitHub</string>
+    <string name="update_checking">Memeriksa…</string>
+    <string name="update_uptodate">Kamu sudah memakai versi terbaru</string>
+    <string name="update_available">Pembaruan tersedia</string>
+    <string name="update_failed">Pemeriksaan gagal</string>
+    <string name="update_title">Pembaruan tersedia</string>
+    <string name="update_whatsnew">Yang baru</string>
+    <string name="update_download">Unduh</string>
+    <string name="update_downloading">Mengunduh…</string>
+    <string name="update_later">Nanti</string>
+    <string name="update_published">Diterbitkan</string>
+    <string name="update_allow_sources">Lynko butuh izin memasang aplikasi dari sumber ini. Aktifkan, lalu ketuk Unduh lagi.</string>
+    <string name="update_open_settings">Buka pengaturan</string>
+    <string name="update_install_failed">Unduhan gagal</string>
+    <string name="update_verify_failed">Unduhan pembaruan rusak atau bukan paket Lynko. Coba unduh lagi.</string>
+    <string name="update_signer_mismatch">Salinan Lynko ini dipasang dari build yang ditandatangani kunci berbeda (misalnya build debug lokal), jadi tidak bisa diperbarui di tempat. Copot Lynko sekali, lalu pasang rilis ini lagi.</string>
+    <string name="update_download_too_large">Pembaruan lebih besar dari yang bisa diunduh Lynko dengan aman.</string>
+</resources>

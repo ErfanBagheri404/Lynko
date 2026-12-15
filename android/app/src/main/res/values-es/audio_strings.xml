@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_permission">Permitir audio de reproducción</string>
+    <string name="audio_permission_hint">Android requiere permiso de grabación para capturar la reproducción de la app. Lynko usa la captura de reproducción, no el micrófono. Algunas apps bloquean la captura.</string>
+    <string name="audio_permission_granted">Permiso de audio concedido. Pulsa Audio en el escritorio.</string>
+    <string name="audio_permission_denied">Permiso de audio denegado. Puedes activarlo en los permisos de la app de Android.</string>
+</resources>

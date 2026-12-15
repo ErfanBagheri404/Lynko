@@ -1,0 +1,14 @@
+<resources>
+    <string name="privacy_policy_title">Privacybeleid</string>
+    <string name="privacy_policy_button">Privacybeleid</string>
+    <string name="privacy_policy_body">Lynko is een lokale metgezel-app. Alles gebeurt tussen je telefoon en je gekoppelde bureaublad over je thuisnetwerk — geen cloud, geen account, geen tracking of analytics.
+
+Machtigingen en waar ze voor worden gebruikt:
+• Schermopname (media-projectie) — alleen terwijl je scherm spiegelt. Opname stopt wanneer je stopt met spiegelen of de verbinding verbrekt.
+• Toegankelijkheidsdienst — alleen om gebaren die op je gekoppelde bureaublad zijn getypt of uitgevoerd naar de telefoon door te sturen. Er wordt niets gelezen uit andere apps.
+• Notificatieluisteraar — alleen om je telefoonnotificaties op het gekoppelde bureaublad weer te geven terwijl je bent verbonden.
+• Opslag (media/bestanden) — alleen wanneer je een bestand deelt of opslaat via Lynko.
+• Microfoon/audio-opname — alleen wanneer je Audio op het bureaublad indrukt, en alleen om de afspeelaudio van het apparaat naar dat gekoppelde bureaublad te streamen.
+
+Er worden geen persoongegevens verstuurd buiten je netwerk. Je kunt elke machtiging op elk moment intrekken in Android-instellingen, en alle opgeslagen instellingen (PIN, voorkeuren) blijven op dit apparaat.</string>
+</resources>

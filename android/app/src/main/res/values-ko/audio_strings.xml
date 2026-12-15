@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_permission">재생 오디오 허용</string>
+    <string name="audio_permission_hint">Android는 앱 재생 오디오를 캡처하려면 녹음 권한이 필요합니다. Lynko는 마이크가 아닌 재생 캡처를 사용합니다. 일부 앱은 캡처를 차단합니다.</string>
+    <string name="audio_permission_granted">오디오 권한이 허용되었습니다. 데스크톱에서 오디오를 누르세요.</string>
+    <string name="audio_permission_denied">오디오 권한이 거부되었습니다. Android 앱 권한에서 켤 수 있습니다.</string>
+</resources>

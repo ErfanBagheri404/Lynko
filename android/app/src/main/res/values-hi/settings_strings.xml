@@ -1,0 +1,8 @@
+<resources>
+    <string name="nav_settings">सेटिंग्स</string>
+    <string name="language">भाषा</string>
+    <string name="language_hint">केवल Lynko पर लागू।</string>
+    <string name="sec_general">सामान्य</string>
+    <string name="sec_device">डिवाइस</string>
+    <string name="sec_about">परिचय</string>
+</resources>

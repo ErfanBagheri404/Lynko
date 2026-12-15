@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Lang, LANGS, t as tr } from "./locales";
+import { Lang, LANGS, t as tr, isRTL } from "./locales";
 import type { Capabilities } from './lynx-types';
 import {
   IconAudio, IconBack, IconBattery, IconBell, IconBellOff, IconCamera, IconClip,
@@ -191,12 +191,14 @@ export default function App() {
   appSetView.current = setView;
   const [lang, setLang] = useState<Lang>(() => {
     const saved = localStorage.getItem("lynko-lang");
-    if (saved === "fa" || saved === "zh" || saved === "en") return saved;
+    if (saved && LANGS.some((l) => l.id === saved)) return saved as Lang;
     const nav = (navigator.language || "").toLowerCase();
+    const base = nav.split(/[-_]/)[0];
     // zh-TW/zh-HK/zh-MO/zh-Hant are Traditional; only Simplified is bundled,
     // so those fall back to English rather than showing the wrong script.
-    const trad = /^zh-(tw|hk|mo|hant)/.test(nav);
-    return nav.startsWith("fa") ? "fa" : nav.startsWith("zh") && !trad ? "zh" : "en";
+    const trad = /^zh[-_](tw|hk|mo|hant)/.test(nav);
+    if (base === "zh" && trad) return "en";
+    return LANGS.some((l) => l.id === base) ? (base as Lang) : "en";
   });
   useEffect(() => {
     localStorage.setItem("lynko-lang", lang);
@@ -204,7 +206,7 @@ export default function App() {
     // dir is what actually mirrors the UI. lang alone only sets the locale for
     // font selection and :lang() rules — without dir every LTR-only CSS
     // (flex row order, text-align:left, margin-left) stays left-to-right.
-    document.documentElement.dir = lang === "fa" ? "rtl" : "ltr";
+    document.documentElement.dir = isRTL(lang) ? "rtl" : "ltr";
   }, [lang]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [link, setLink] = useState<LinkState>({ connected: false });
@@ -1754,18 +1756,16 @@ function SettingsView(props: ShellProps) {
           <div className="set-row">
             <div className="what"><strong>{T("language")}</strong></div>
             <div className="ctl">
-              <div className="lang-switch">
+              <select
+                className="lang-select"
+                value={lang}
+                onChange={(e) => setLang(e.target.value as Lang)}
+                aria-label={T("language")}
+              >
                 {LANGS.map((l) => (
-                  <button
-                    key={l.id}
-                    className={lang === l.id ? "lang-btn on" : "lang-btn"}
-                    onClick={() => setLang(l.id)}
-                    title={l.label}
-                  >
-                    {l.autonym}
-                  </button>
+                  <option key={l.id} value={l.id}>{l.autonym}</option>
                 ))}
-              </div>
+              </select>
             </div>
           </div>
           <div className="set-row">

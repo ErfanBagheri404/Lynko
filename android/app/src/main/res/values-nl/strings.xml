@@ -1,0 +1,73 @@
+<resources>
+    <string name="app_name">Lynko</string>
+    <string name="app_tagline">jouw telefoon, op je bureaublad</string>
+    <string name="accessibility_service_description">Lynko gebruikt dit om tik- en swipe-opdrachten van je gekoppelde bureaublad te ontvangen.</string>
+    <string name="nav_home">Thuis</string>
+    <string name="nav_screen">Delen</string>
+    <string name="interface_animations">Interface-animaties</string>
+    <string name="motion_on">Interface-animaties aan</string>
+    <string name="motion_off">Interface-animaties uit</string>
+
+    <!-- Home-tab section lanes -->
+    <string name="section_signal">SIGNAL</string>
+    <string name="requires">VEREIST</string>
+    <string name="section_start">START</string>
+    <string name="start">Start Lynko</string>
+    <string name="not_running">Niet draaiend</string>
+
+    <!-- Screen tab -->
+    <string name="section_screen">SCHERM</string>
+    <string name="screen_state_idle">leeg</string>
+    <string name="screen_start">Spiegelen starten</string>
+    <string name="fps_zero">0 fps</string>
+
+    <!-- First-run prep screen -->
+    <string name="prep_title">Een paar dingen, eenmalig.</string>
+    <string name="prep_lede">Je computer vraagt dit toch. Stel nu in en alles werkt meteen.</string>
+    <string name="prep_taps">Laat de computer indrukken</string>
+    <string name="prep_taps_sub">Tikken, vegen en toetsen, alleen terwijl gekoppeld.</string>
+    <string name="prep_mirror">Dit scherm spiegelen</string>
+    <string name="prep_mirror_sub">Je bevestigt de deling elke sessie.</string>
+    <string name="prep_mirror_chip">Per sessie</string>
+    <string name="prep_awake">Actief blijven tijdens koppeling</string>
+    <string name="prep_awake_sub">Voorkomt dat de verbinding sterft wanneer het scherm slaapt.</string>
+    <string name="prep_notif">Notificaties</string>
+    <string name="prep_notif_sub">Berichten van je computer, als echte notificaties.</string>
+    <string name="prep_waiting">Wachten op Android…</string>
+    <string name="prep_turn_on">%1$d dingen inschakelen</string>
+    <string name="prep_turn_on_1">1 ding inschakelen</string>
+    <string name="prep_continue">Doorgaan</string>
+    <string name="prep_note">%1$d van 3 aan · de rest kan wachten</string>
+    <string name="prep_entry">Telefoon voorbereiden</string>
+    <string name="prep_back">Terug</string>
+    <string name="prep_theme">Thema</string>
+    <string name="prep_theme_sub">Volg het systeem, of kies licht of donker.</string>
+    <string name="prep_theme_system">Systeem</string>
+    <string name="prep_theme_dark">Donker</string>
+    <string name="prep_theme_light">Licht</string>
+    <string name="prep_state_on">aan</string>
+    <string name="prep_state_off">uit</string>
+    <string name="home_hint">Zelfde Wi-Fi · bureaublad-app vereist</string>
+    <string name="step_1">Start Lynko op deze telefoon</string>
+    <string name="step_2">Voer de PIN in die op je bureaublad wordt weergegeven</string>
+    <string name="step_3">Spiegelen, delen en besturen vanuit de app</string>
+    <string name="how_it_works">HOE HET WERKT</string>
+    <string name="update_check">Controleren op updates</string>
+    <string name="update_desc">Nieuwe versies van GitHub-releases</string>
+    <string name="update_checking">Controleren…</string>
+    <string name="update_uptodate">Je bent up-to-date</string>
+    <string name="update_available">Update beschikbaar</string>
+    <string name="update_failed">Controle mislukt</string>
+    <string name="update_title">Update beschikbaar</string>
+    <string name="update_whatsnew">Wat is er nieuw</string>
+    <string name="update_download">Downloaden</string>
+    <string name="update_downloading">Downloaden…</string>
+    <string name="update_later">Later</string>
+    <string name="update_published">Gepubliceerd</string>
+    <string name="update_allow_sources">Lynko heeft toestemming nodig om apps van deze bron te installeren. Schakel het in en tik opnieuw op Downloaden.</string>
+    <string name="update_open_settings">Instellingen openen</string>
+    <string name="update_install_failed">Download mislukt</string>
+    <string name="update_verify_failed">De update-download is beschadigd of is geen Lynko-pakket. Probeer het opnieuw te downloaden.</string>
+    <string name="update_signer_mismatch">Deze kopie van Lynko is geïnstalleerd vanaf een build met een andere sleutel (bijvoorbeeld een lokale debug-build) en kan daarom niet in plaats worden bijgewerkt. Verwijder Lynko eenmaal en installeer deze release opnieuw.</string>
+    <string name="update_download_too_large">De update is groter dan Lynko veilig kan downloaden.</string>
+</resources>

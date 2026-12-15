@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_settings">설정</string>
+    <string name="language">언어</string>
+    <string name="language_hint">Lynko에만 적용됩니다.</string>
+    <string name="sec_general">일반</string>
+    <string name="sec_device">기기</string>
+    <string name="sec_about">정보</string>
+</resources>

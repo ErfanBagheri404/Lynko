@@ -1,0 +1,6 @@
+<resources>
+<string name="audio_permission">Zezwolenie na audio</string>
+<string name="audio_permission_hint">Android wymaga zezwolenia na nagrywanie, aby odbierać dźwięk aplikacji. Lynko nie nagrywa z mikrofonu. Niektóre aplikacje blokują nagrywanie dźwięku.</string>
+<string name="audio_permission_granted">Zezwolenie na audio przyznane. Naciśnij przycisk audio na komputerze.</string>
+<string name="audio_permission_denied">Zezwolenie na audio odrzucone. Włącz w uprawnieniach aplikacji w Androidzie.</string>
+</resources>

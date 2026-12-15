@@ -1,0 +1,14 @@
+<resources>
+    <string name="privacy_policy_title">Chính sách bảo mật</string>
+    <string name="privacy_policy_button">Chính sách bảo mật</string>
+    <string name="privacy_policy_body">Lynko là ứng dụng đồng hành cục bộ. Mọi thứ diễn ra giữa điện thoại và máy tính đã ghép nối qua mạng gia đình — không đám mây, không tài khoản, không theo dõi hay phân tích.
+
+Quyền và mục đích sử dụng:
+• Ghi màn hình (media projection) — chỉ khi phản chiếu. Dừng khi bạn dừng phản chiếu hoặc ngắt kết nối.
+• Trợ năng — chỉ để chuyển thao tác từ máy tính sang điện thoại. Không đọc dữ liệu từ app khác.
+• Nghe thông báo — chỉ để hiển thị thông báo trên máy tính khi đang kết nối.
+• Lưu trữ (media/tệp) — chỉ khi chia sẻ hoặc lưu tệp qua Lynko.
+• Mic/ghi âm — chỉ khi bấm Audio trên máy tính, chỉ để stream âm thanh phát lại đến máy tính.
+
+Không có dữ liệu cá nhân nào gửi ra ngoài mạng. Bạn có thể thu hồi bất kỳ quyền nào trong cài đặt Android, và mọi cài đặt đã lưu (PIN, tùy chọn) giữ trên thiết bị này.</string>
+</resources>

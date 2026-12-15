@@ -1453,7 +1453,23 @@ input.field:focus {
 .set-row .ctl { margin-inline-start: auto; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
 .card > .set-row:last-child { border-bottom: 0; }
 
-.lang-switch { align-items: center; }
+.lang-switch { align-items: center; flex-wrap: wrap; }
+
+/* 19 locales now; a dropdown stays one row where chips would wrap across the card */
+.lang-select {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 10px;
+  min-width: 150px;
+  max-width: 220px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--card2);
+  color: var(--ink0);
+  cursor: pointer;
+}
+.lang-select:hover { border-color: var(--line-strong); }
+.lang-select:focus-visible { outline: 1px solid var(--signal); outline-offset: 1px; }
 
 /* toggle focus state */
 .toggle:focus-visible { outline: 1px solid var(--signal); outline-offset: 2px; }
