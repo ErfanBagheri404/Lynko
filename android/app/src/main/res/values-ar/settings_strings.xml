@@ -1,0 +1,8 @@
+<resources>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="language">اللغة</string>
+    <string name="language_hint">يطبّق على Lynko فقط.</string>
+    <string name="sec_general">عام</string>
+    <string name="sec_device">الجهاز</string>
+    <string name="sec_about">حول</string>
+</resources>

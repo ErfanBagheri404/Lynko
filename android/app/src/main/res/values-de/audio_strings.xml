@@ -1,0 +1,6 @@
+<resources>
+<string name="audio_permission">Wiedergabe-Audio erlauben</string>
+<string name="audio_permission_hint">Android erfordert Aufnahmeberechtigung, um App-Wiedergabe zu erfassen. Lynko verwendet Wiedergabe-Erfassung, nicht das Mikrofon. Einige Apps blockieren die Erfassung.</string>
+<string name="audio_permission_granted">Audio-Berechtigung erteilt. Drücke auf dem Desktop auf Audio.</string>
+<string name="audio_permission_denied">Audio-Berechtigung verweigert. Du kannst sie in den Android-App-Berechtigungen aktivieren.</string>
+</resources>

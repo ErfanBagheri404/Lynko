@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_settings">設定</string>
+    <string name="language">言語</string>
+    <string name="language_hint">Lynko にのみ適用されます。</string>
+    <string name="sec_general">一般</string>
+    <string name="sec_device">デバイス</string>
+    <string name="sec_about">このアプリについて</string>
+</resources>

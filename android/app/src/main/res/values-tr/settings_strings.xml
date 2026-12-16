@@ -1,0 +1,8 @@
+<resources>
+    <string name="nav_settings">Ayarlar</string>
+    <string name="language">Dil</string>
+    <string name="language_hint">Yalnızca Lynko için geçerli.</string>
+    <string name="sec_general">Genel</string>
+    <string name="sec_device">Cihaz</string>
+    <string name="sec_about">Hakkında</string>
+</resources>

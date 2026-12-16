@@ -1,0 +1,6 @@
+<resources>
+<string name="audio_permission">Izin audio</string>
+<string name="audio_permission_hint">Android memerlukan izin perekaman untuk menerima suara aplikasi. Lynko tidak merekam dari mikrofon. Beberapa aplikasi memblokir perekaman suara.</string>
+<string name="audio_permission_granted">Izin audio diberikan. Tekan tombol audio di komputer.</string>
+<string name="audio_permission_denied">Izin audio ditolak. Aktifkan di izin aplikasi di Android.</string>
+</resources>

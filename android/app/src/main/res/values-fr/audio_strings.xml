@@ -1,0 +1,6 @@
+<resources>
+<string name="audio_permission">Autoriser l\'audio de lecture</string>
+<string name="audio_permission_hint">Android exige la permission d\'enregistrement pour capturer la lecture des applications. Lynko utilise la capture de lecture, pas le microphone. Certaines applications bloquent la capture.</string>
+<string name="audio_permission_granted">Permission audio accordée. Appuyez sur Audio sur le bureau.</string>
+<string name="audio_permission_denied">Permission audio refusée. Vous pouvez l\'activer dans les autorisations de l\'application Android.</string>
+</resources>

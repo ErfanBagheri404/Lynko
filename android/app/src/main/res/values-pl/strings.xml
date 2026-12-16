@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">Lynko</string>
+    <string name="app_tagline">twoj telefon, na twoim komputerze</string>
+    <string name="accessibility_service_description">Lynko używa tej usługi do odbierania poleceń dotknięcia i przesunięcia od sparowanego komputera.</string>
+    <string name="nav_home">Ekran główny</string>
+    <string name="nav_screen">Udostępnianie</string>
+    <string name="interface_animations">Animacje interfejsu</string>
+    <string name="motion_on">Animacje interfejsu włączone</string>
+    <string name="motion_off">Animacje interfejsu wyłączone</string>
+
+    <!-- Home-tab section lanes -->
+    <string name="section_signal">Sygnał</string>
+    <string name="requires">Wymagania</string>
+    <string name="section_start">Start</string>
+    <string name="start">Uruchom Lynko</string>
+    <string name="not_running">Nie uruchomiono</string>
+
+    <!-- Screen tab -->
+    <string name="section_screen">Ekran</string>
+    <string name="screen_state_idle">Bezczynny</string>
+    <string name="screen_start">Rozpocznij lustrzanie</string>
+    <string name="fps_zero">0 klatek</string>
+
+    <!-- First-run prep screen -->
+    <string name="prep_waiting">Oczekiwanie na Android…</string>
+    <string name="prep_turn_on">Włącz %1$d rzeczy</string>
+    <string name="prep_turn_on_1">Włącz 1 rzecz</string>
+    <string name="prep_continue">Kontynuuj</string>
+    <string name="prep_note">%1$d z 3 włączone · reszta może poczekać</string>
+    <string name="prep_entry">Przygotuj ten telefon</string>
+    <string name="prep_back">Wstecz</string>
+    <string name="prep_theme">Motyw</string>
+    <string name="prep_theme_sub">Dopasuj do systemu lub wybierz jasny/ciemny.</string>
+    <string name="prep_theme_system">System</string>
+    <string name="prep_theme_dark">Ciemny</string>
+    <string name="prep_theme_light">Jasny</string>
+    <string name="prep_state_on">włączone</string>
+    <string name="prep_state_off">wyłączone</string>
+    <string name="home_hint">Ta sama sieć Wi-Fi · wymagana aplikacja komputerowa</string>
+    <string name="step_1">Uruchom Lynko na tym telefonie</string>
+    <string name="step_2">Wpisz PIN wyświetlony na komputerze</string>
+    <string name="step_3">Lustrzaj, udostępniaj i steruj z aplikacji</string>
+
+    <string name="how_it_works">JAK TO DZIAŁA</string>
+    <string name="prep_title">Kilka rzeczy, raz.</string>
+    <string name="prep_lede">Twój komputer i tak o nie poprosi. Ustaw je teraz, a wszystko zadziała od razu.</string>
+    <string name="prep_taps">Pozwól komputerowi naciskać</string>
+    <string name="prep_taps_sub">Dotknięcia, przesunięcia i klawisze, tylko gdy połączono.</string>
+    <string name="prep_mirror">Lustrzanie tego ekranu</string>
+    <string name="prep_mirror_sub">Udostępnianie potwierdzasz w każdej sesji.</string>
+    <string name="prep_mirror_chip">Co sesję</string>
+    <string name="prep_awake">Nie zasypiaj podczas połączenia</string>
+    <string name="prep_awake_sub">Zapobiega zerwaniu połączenia, gdy ekran gaśnie.</string>
+    <string name="prep_notif">Powiadomienia</string>
+    <string name="prep_notif_sub">Wiadomości z komputera jako prawdziwe powiadomienia.</string>
+    <string name="update_check">Sprawdź aktualizacje</string>
+    <string name="update_desc">Nowe wersje z wydań GitHub</string>
+    <string name="update_checking">Sprawdzanie…</string>
+    <string name="update_uptodate">Masz najnowszą wersję</string>
+    <string name="update_available">Dostępna aktualizacja</string>
+    <string name="update_failed">Sprawdzanie nie powiodło się</string>
+    <string name="update_title">Dostępna aktualizacja</string>
+    <string name="update_whatsnew">Co nowego</string>
+    <string name="update_download">Pobierz</string>
+    <string name="update_downloading">Pobieranie…</string>
+    <string name="update_later">Później</string>
+    <string name="update_published">Opublikowano</string>
+    <string name="update_allow_sources">Lynko potrzebuje zgody na instalowanie aplikacji z tego źródła. Włącz ją i dotknij Pobierz ponownie.</string>
+    <string name="update_open_settings">Otwórz ustawienia</string>
+    <string name="update_install_failed">Pobieranie nie powiodło się</string>
+    <string name="update_verify_failed">Pobrana aktualizacja jest uszkodzona lub nie jest pakietem Lynko. Pobierz ją ponownie.</string>
+    <string name="update_signer_mismatch">Ta kopia Lynko pochodzi z kompilacji podpisanej innym kluczem (np. lokalnej kompilacji debug), więc nie można jej zaktualizować w miejscu. Odinstaluj Lynko raz i zainstaluj to wydanie ponownie.</string>
+    <string name="update_download_too_large">Aktualizacja jest większa, niż Lynko może bezpiecznie pobrać.</string>
+</resources>

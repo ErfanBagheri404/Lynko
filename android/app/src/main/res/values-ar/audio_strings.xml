@@ -1,0 +1,6 @@
+<resources>
+    <string name="audio_permission">السماح بتشغيل الصوت</string>
+    <string name="audio_permission_hint">يشترط Android إذن التسجيل لالتقاط صوت تشغيل التطبيقات. يستخدم Lynko التقاط التشغيل لا الميكروفون. بعض التطبيقات تمنع الالتقاط.</string>
+    <string name="audio_permission_granted">مُنح إذن الصوت. اضغط الصوت على سطح المكتب.</string>
+    <string name="audio_permission_denied">رُفض إذن الصوت. يمكنك تفعيله من أذونات التطبيق في Android.</string>
+</resources>

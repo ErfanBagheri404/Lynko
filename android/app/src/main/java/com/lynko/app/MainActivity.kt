@@ -218,27 +218,56 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
         }
-        val langButtons = mapOf(
-            "en" to findViewById<TextView>(R.id.langEn),
-            "fa" to findViewById<TextView>(R.id.langFa),
-            "zh-Hans" to findViewById<TextView>(R.id.langZh),
+        val langs = listOf(
+            "en" to "English", "fa" to "فارسی", "zh-Hans" to "简体中文",
+            "ar" to "العربية", "de" to "Deutsch", "es" to "Español", "fr" to "Français",
+            "hi" to "हिन्दी", "id" to "Bahasa Indonesia", "it" to "Italiano",
+            "ja" to "日本語", "ko" to "한국어", "nl" to "Nederlands", "pl" to "Polski",
+            "pt" to "Português", "ru" to "Русский", "tr" to "Türkçe",
+            "uk" to "Українська", "vi" to "Tiếng Việt",
         )
         // No stored override means follow the phone; AppCompat keeps the choice.
         val activeTag = AppCompatDelegate.getApplicationLocales().toLanguageTags()
             .ifEmpty { resources.configuration.locales[0].toLanguageTag() }
-        val activeLang = when {
-            activeTag.startsWith("fa") -> "fa"
-            activeTag.startsWith("zh") -> "zh-Hans"
-            else -> "en"
+        fun norm(tag: String) = when {
+            // Simplified and Traditional are distinct bundles: collapsing both
+            // to "zh" made the zh-Hans chip a dead no-op under a zh-TW system.
+            tag.startsWith("zh") && (tag.contains("Hant") ||
+                tag.substringAfter('-', "").uppercase() in setOf("TW", "HK", "MO")) -> "zh-Hant"
+            tag.startsWith("zh") -> "zh-Hans"
+            tag.startsWith("in") -> "id"
+            else -> tag.substringBefore('-')
         }
-        langButtons.forEach { (tag, btn) ->
-            btn.setTextColor(if (tag == activeLang) pal.amber else pal.ink1)
-            btn.setOnClickListener {
-                Haptics.tap(it)
-                if (tag != activeLang) {
-                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+        val activeLang = norm(activeTag)
+        val row = findViewById<LinearLayout>(R.id.langRow)
+        val ui = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.lynko_ui)
+        val ripple = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+        val gap = (4 * resources.displayMetrics.density).toInt()
+        langs.forEach { (tag, name) ->
+            val chip = TextView(this).apply {
+                text = name
+                textSize = 13f
+                typeface = ui
+                gravity = android.view.Gravity.CENTER
+                setTextColor(if (norm(tag) == activeLang) pal.amber else pal.ink1)
+                setPadding(gap * 3, 0, gap * 3, 0)
+                setBackgroundResource(ripple.resourceId)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (40 * resources.displayMetrics.density).toInt(),
+                )
+                setOnClickListener {
+                    Haptics.tap(it)
+                    if (norm(tag) != activeLang) {
+                        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+                        // The foreground service outlives the activity and keeps its own Loc
+                        // copy: repaint the notification now or it stays in the old language.
+                        LinkService.refreshLocale(this@MainActivity)
+                    }
                 }
             }
+            row.addView(chip)
         }
         val motionToggle = findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.motionToggle)
         motionToggle.isChecked = getPreferences(Context.MODE_PRIVATE).getBoolean("motion", true)

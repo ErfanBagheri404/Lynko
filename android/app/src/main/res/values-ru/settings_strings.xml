@@ -1,0 +1,8 @@
+<resources>
+    <string name="nav_settings">Настройки</string>
+    <string name="language">Язык</string>
+    <string name="language_hint">Только для Lynko.</string>
+    <string name="sec_general">Общие</string>
+    <string name="sec_device">Устройство</string>
+    <string name="sec_about">О программе</string>
+</resources>

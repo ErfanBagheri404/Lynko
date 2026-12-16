@@ -1,0 +1,8 @@
+<resources>
+<string name="nav_settings">Einstellungen</string>
+<string name="language">Sprache</string>
+<string name="language_hint">Gilt nur für Lynko.</string>
+<string name="sec_general">Allgemein</string>
+<string name="sec_device">Gerät</string>
+<string name="sec_about">Über</string>
+</resources>

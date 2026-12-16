@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audio_permission">再生音声を許可</string>
+    <string name="audio_permission_hint">Android ではアプリの再生音声を取り込むために録音権限が必要です。Lynko はマイクではなく再生キャプチャを使用します。アプリによってはキャプチャをブロックします。</string>
+    <string name="audio_permission_granted">音声権限が許可されました。デスクトップでオーディオを押してください。</string>
+    <string name="audio_permission_denied">音声権限が拒否されました。Android のアプリ権限で有効にできます。</string>
+</resources>

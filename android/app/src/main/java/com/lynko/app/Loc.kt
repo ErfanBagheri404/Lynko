@@ -5,13 +5,19 @@ import android.content.res.Configuration
 import org.json.JSONObject
 import java.util.Locale
 
+/** Languages bundled in assets/locales. System locales outside this fall back to English. */
+private val BUNDLED = setOf(
+    "fa", "zh", "fr", "de", "es", "it", "pt", "ru", "ar",
+    "hi", "ja", "ko", "tr", "nl", "pl", "id", "vi", "uk",
+)
+
 /**
  * JSON-key locale loader for the phone UI. The same en.json / fa.json files
  * ship to desktop (TypeScript import) and phone (this assets loader), so a
  * string is edited in exactly one place. Keys mirror the desktop's t() API.
  *
- * Language follows the system locale (fa → Farsi/RTL, zh → Simplified Chinese,
- * anything else → English).
+ * Language follows the system locale, or the in-app choice persisted by
+ * AppCompatDelegate; anything not bundled → English.
  */
 object Loc {
 
@@ -25,7 +31,7 @@ object Loc {
     var lang: String = "en"
         private set
 
-    fun isRtl(): Boolean = lang == "fa"
+    fun isRtl(): Boolean = lang == "fa" || lang == "ar"
 
     /** Load from assets/locales/<lang>.json. Safe to call every onCreate. */
     fun init(ctx: Context) {
@@ -34,8 +40,10 @@ object Loc {
         // so those fall back to English rather than showing the wrong script.
         val trad = sys.script == "Hant" || sys.country in setOf("TW", "HK", "MO")
         lang = when {
-            sys.language == "fa" -> "fa"
-            sys.language == "zh" && !trad -> "zh"
+            sys.language == "zh" && trad -> "en"
+            // Android reports Indonesian as the legacy code "in".
+            sys.language == "in" -> "id"
+            sys.language in BUNDLED -> sys.language
             else -> "en"
         }
         fun load(l: String): JSONObject? = try {

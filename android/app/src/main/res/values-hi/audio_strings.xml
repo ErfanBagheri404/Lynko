@@ -1,0 +1,6 @@
+<resources>
+    <string name="audio_permission">प्लेबैक ऑडियो की अनुमति दें</string>
+    <string name="audio_permission_hint">ऐप प्लेबैक कैप्चर के लिए Android रिकॉर्डिंग अनुमति माँगता है। Lynko माइक्रोफ़ोन नहीं, प्लेबैक कैप्चर उपयोग करता है। कुछ ऐप्स कैप्चर रोकते हैं।</string>
+    <string name="audio_permission_granted">ऑडियो अनुमति मिल गई। डेस्कटॉप पर ऑडियो दबाएँ।</string>
+    <string name="audio_permission_denied">ऑडियो अनुमति अस्वीकृत। इसे Android ऐप अनुमतियों में चालू कर सकते हैं।</string>
+</resources>
