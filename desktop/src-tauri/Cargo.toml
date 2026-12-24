@@ -31,6 +31,18 @@ bytes = "1"
 uuid = { version = "1.20.0", features = ["v4"] }
 base64 = "0.23.1"
 anyhow = "1"
+# Phone-as-PC-remote: capture the desktop and inject mouse/keyboard (pc_remote.rs).
+xcap = "0.10.1"
+enigo = "0.6.1"
+if-addrs = "0.15.0"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+# The pure-Rust JPEG encoder takes ~850ms/frame at opt-level 0 (measured by
+# the e2e timing probe), which would cap a dev build of the phone remote at
+# ~1 fps. Optimising just this crate keeps dev iteration smooth without
+# slowing the rest of the debug build.
+[profile.dev.package.image]
+opt-level = 3
 
 # GetSystemDirectoryW: System32 resolved by the OS, never from an inherited
 # SystemRoot (preflight spawns netsh/reg/powershell from it).
