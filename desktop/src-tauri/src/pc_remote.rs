@@ -13,13 +13,12 @@
 
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
-use std::net::{IpAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tiny_http::{Header, Response, Server, StatusCode};
 
 /// Source frame is downscaled to at most this width before JPEG encoding.
 /// 1280 keeps text legible while holding at roughly 1–4 MB/s on Wi-Fi.
@@ -38,8 +37,12 @@ pub struct PcRemoteInfo {
 struct Frame {
     seq: u64,
     jpeg: Arc<Vec<u8>>,
+    /// Monitor geometry paired with this exact frame. Resolution, DPI or
+    /// monitor-layout changes must never leave input mapped to old coordinates.
+    rect: Rect,
 }
 
+#[derive(Clone, Copy)]
 struct Rect {
     x: i32,
     y: i32,
@@ -47,14 +50,40 @@ struct Rect {
     h: i32,
 }
 
+struct InputState {
+    enigo: Option<Enigo>,
+    /// Input is accepted from one browser tab at a time. A second controller
+    /// cannot interleave presses between this controller's down/up or keys.
+    owner: Option<String>,
+    last_seen: Instant,
+    /// Physical (injected) button state, released on expiry or server stop.
+    held: [bool; 3],
+}
+
+impl InputState {
+    fn new() -> Self {
+        Self { enigo: None, owner: None, last_seen: Instant::now(), held: [false; 3] }
+    }
+}
+
+
+const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(5);
+const INPUT_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const INPUT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_QUEUED_REQUESTS: usize = 128;
+
 struct Shared {
     token: String,
     stop: AtomicBool,
-    rect: Rect,
+    capture_ok: AtomicBool,
+    /// Mirrors the desktop Settings → Input preference. Turning it off must
+    /// also stop the reverse remote from injecting input.
+    input_enabled: AtomicBool,
     frame: Mutex<Frame>,
     frame_cv: Condvar,
     viewers: AtomicUsize,
-    input: Mutex<Option<Enigo>>,
+    pending_requests: AtomicUsize,
+    input: Mutex<InputState>,
 }
 
 pub struct Running {
@@ -62,14 +91,39 @@ pub struct Running {
     info: PcRemoteInfo,
 }
 
-#[derive(Default)]
 pub struct RemoteState {
     running: Mutex<Option<Running>>,
+    input_enabled: AtomicBool,
+}
+
+impl Default for RemoteState {
+    fn default() -> Self {
+        Self { running: Mutex::new(None), input_enabled: AtomicBool::new(true) }
+    }
 }
 
 impl RemoteState {
     fn info(&self) -> Option<PcRemoteInfo> {
         self.running.lock().unwrap().as_ref().map(|r| r.info.clone())
+    }
+
+    /// Apply the desktop "Input" preference to an already-running session.
+    fn set_input_enabled(&self, enabled: bool) {
+        self.input_enabled.store(enabled, Ordering::SeqCst);
+        if let Some(r) = self.running.lock().unwrap().as_ref() {
+            r.shared.input_enabled.store(enabled, Ordering::SeqCst);
+            if !enabled {
+                if let Ok(mut input) = r.shared.input.lock() {
+                    {
+                        let InputState { enigo, held, .. } = &mut *input;
+                        if let Some(enigo) = enigo.as_mut() {
+                            release_all_buttons(enigo, held);
+                        }
+                    }
+                    input.owner = None;
+                }
+            }
+        }
     }
 }
 
@@ -124,7 +178,7 @@ fn capture_one() -> Result<(Vec<u8>, Rect), String> {
     Ok((jpeg, rect))
 }
 
-fn non_loopback_lan_ip() -> Option<IpAddr> {
+fn default_route_ip() -> Option<IpAddr> {
     // UDP connect only selects a local route; it sends no packet.
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("192.0.2.1:80").ok()?;
@@ -136,9 +190,68 @@ fn non_loopback_lan_ip() -> Option<IpAddr> {
     }
 }
 
+/// Rank LAN candidates so the QR points at a phone-reachable adapter: real
+/// Wi-Fi/Ethernet before VPN/virtual bridges, with the OS default-route
+/// address as a tie-breaker. Without this, a VPN or WSL adapter can win and
+/// the phone gets an address it can never open.
+fn best_lan_candidate(candidates: &[(String, std::net::Ipv4Addr)], default_route: Option<std::net::Ipv4Addr>) -> Option<std::net::Ipv4Addr> {
+    let mut ranked: Vec<(i32, String, std::net::Ipv4Addr)> = candidates
+        .iter()
+        .filter_map(|(name, ip)| {
+            if !ip.is_private() {
+                return None;
+            }
+            let n = name.to_ascii_lowercase();
+            let virtual_bridge = [
+                "vpn", "virtual", "vmware", "virtualbox", "hyper-v", "vethernet", "wsl",
+                "docker", "br-", "veth", "tun", "tap", "tailscale", "zerotier", "wireguard",
+                "nordlynx", "loopback", "bluetooth",
+            ]
+            .iter()
+            .any(|word| n.contains(word));
+            let physical_name = ["wi-fi", "wifi", "wireless", "wlan", "ethernet"]
+                .iter()
+                .any(|word| n.contains(word))
+                || n == "eth0" || n.starts_with("en") || n.starts_with("eth");
+            let mut score = if virtual_bridge { 20 } else if physical_name { 0 } else { 5 };
+            if default_route == Some(*ip) {
+                score -= 3;
+            }
+            Some((score, name.clone(), *ip))
+        })
+        .collect();
+    ranked.sort();
+    ranked.first().map(|(_, _, ip)| *ip)
+}
+
+fn non_loopback_lan_ip() -> Option<IpAddr> {
+    let route = default_route_ip();
+    let route_v4 = match route {
+        Some(IpAddr::V4(v4)) => Some(v4),
+        _ => None,
+    };
+    let candidates: Vec<(String, std::net::Ipv4Addr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|iface| match iface.addr {
+            if_addrs::IfAddr::V4(v4) => Some((iface.name, v4.ip)),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect();
+    if let Some(ip) = best_lan_candidate(&candidates, route_v4) {
+        return Some(IpAddr::V4(ip));
+    }
+    route
+}
+
 /// Start the phone browser remote server. Reuses the running server if it is
 /// already active, so tapping Start twice never leaks a second listener.
-fn start_in(state: &Mutex<Option<Running>>) -> Result<PcRemoteInfo, String> {
+/// Capture is injectable so tests never need a physical desktop monitor.
+fn start_in(
+    state: &Mutex<Option<Running>>,
+    input_enabled: bool,
+    mut capture: impl FnMut() -> Result<(Vec<u8>, Rect), String> + Send + 'static,
+) -> Result<PcRemoteInfo, String> {
     let mut guard = state.lock().unwrap();
     if let Some(r) = guard.as_ref() {
         return Ok(r.info.clone());
@@ -146,24 +259,27 @@ fn start_in(state: &Mutex<Option<Running>>) -> Result<PcRemoteInfo, String> {
 
     // Validate capture + primary monitor before binding a listener, so a
     // capture failure is reported as a start error instead of a dead page.
-    let (first_jpeg, rect) = capture_one()?;
+    let (first_jpeg, rect) = capture()?;
     let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let shared = Arc::new(Shared {
         token,
         stop: AtomicBool::new(false),
-        rect,
+        capture_ok: AtomicBool::new(true),
+        input_enabled: AtomicBool::new(input_enabled),
         frame: Mutex::new(Frame {
             seq: 1,
             jpeg: Arc::new(first_jpeg),
+            rect,
         }),
         frame_cv: Condvar::new(),
         viewers: AtomicUsize::new(0),
-        input: Mutex::new(None),
+        pending_requests: AtomicUsize::new(0),
+        input: Mutex::new(InputState::new()),
     });
 
-    let server = Server::http("0.0.0.0:0").map_err(|e| e.to_string())?;
-    let tiny_http::ListenAddr::IP(addr) = server.server_addr();
-    let port = addr.port();
+    let listener = TcpListener::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let lan_ip = non_loopback_lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
     let url = format!("http://{}:{}/?t={}", lan_ip, port, shared.token);
     let info = PcRemoteInfo { url, port };
@@ -174,34 +290,64 @@ fn start_in(state: &Mutex<Option<Running>>) -> Result<PcRemoteInfo, String> {
         let shared = Arc::clone(&shared);
         thread::Builder::new()
             .name("lynko-pc-remote-capture".into())
-            .spawn(move || capture_loop(shared))
+            .spawn(move || capture_loop(shared, capture))
             .map_err(|e| e.to_string())?;
     }
 
-    // HTTP accept loop. recv_timeout lets it notice Stop without needing a
-    // dummy connection to wake the listening socket.
+    // Non-blocking accept loop notices Stop promptly. Each connection owns
+    // socket read/write timeouts; the stream's writer is bounded by the write
+    // timeout, so a phone vanishing without FIN cannot wedge a writer forever.
     {
-        let shared = Arc::clone(&shared);
-        thread::Builder::new()
+        let http_shared = Arc::clone(&shared);
+        if let Err(e) = thread::Builder::new()
             .name("lynko-pc-remote-http".into())
             .spawn(move || {
-                while !shared.stop.load(Ordering::SeqCst) {
-                    match server.recv_timeout(Duration::from_millis(150)) {
-                        Ok(Some(req)) => {
-                            let shared = Arc::clone(&shared);
-                            // Each request gets its own thread: /stream blocks
-                            // for the life of the viewer and must never hold up
-                            // /input POSTs.
-                            let _ = thread::Builder::new()
+                while !http_shared.stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if http_shared.stop.load(Ordering::SeqCst) {
+                                let mut stream = stream;
+                                let _ = respond(&mut stream, 503, "Service Unavailable", "text/plain; charset=utf-8", b"Remote stopped");
+                                continue;
+                            }
+                            if http_shared.pending_requests.fetch_add(1, Ordering::SeqCst) >= MAX_QUEUED_REQUESTS {
+                                http_shared.pending_requests.fetch_sub(1, Ordering::SeqCst);
+                                let mut stream = stream;
+                                let _ = respond(&mut stream, 503, "Service Unavailable", "text/plain; charset=utf-8", b"Too many requests");
+                                continue;
+                            }
+                            let worker = Arc::clone(&http_shared);
+                            let spawned = thread::Builder::new()
                                 .name("lynko-pc-remote-req".into())
-                                .spawn(move || handle_request(shared, req));
+                                .spawn(move || {
+                                    let _pending = Pending(Arc::clone(&worker));
+                                    handle_connection(worker, stream);
+                                });
+                            if let Err(e) = spawned {
+                                http_shared.pending_requests.fetch_sub(1, Ordering::SeqCst);
+                                eprintln!("lynko pc-remote request spawn failed: {e}");
+                            }
                         }
-                        Ok(None) => {}
-                        Err(_) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(e) => {
+                            if http_shared.stop.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            // A listener error must not silently leave the
+                            // settings panel claiming a dead server is running.
+                            eprintln!("lynko pc-remote accept failed: {e}");
+                            thread::sleep(Duration::from_millis(50));
+                        }
                     }
                 }
             })
-            .map_err(|e| e.to_string())?;
+        {
+            shared.stop.store(true, Ordering::SeqCst);
+            shared.frame_cv.notify_all();
+            return Err(e.to_string());
+        }
     }
 
     *guard = Some(Running { shared, info: info.clone() });
@@ -214,12 +360,22 @@ fn stop_in(state: &Mutex<Option<Running>>) {
     if let Some(r) = running {
         r.shared.stop.store(true, Ordering::SeqCst);
         r.shared.frame_cv.notify_all();
+        // The stop flag rejects new input; taking the input lock waits for an
+        // injector call already in progress, then releases any held button.
+        let mut input = r.shared.input.lock().unwrap();
+        {
+            let InputState { enigo, held, .. } = &mut *input;
+            if let Some(enigo) = enigo.as_mut() {
+                release_all_buttons(enigo, held);
+            }
+        }
+        input.owner = None;
     }
 }
 
 #[tauri::command]
 pub fn pc_remote_start(state: tauri::State<'_, RemoteState>) -> Result<PcRemoteInfo, String> {
-    start_in(&state.running)
+    start_in(&state.running, state.input_enabled.load(Ordering::SeqCst), capture_one)
 }
 
 #[tauri::command]
@@ -233,24 +389,39 @@ pub fn pc_remote_status(state: tauri::State<'_, RemoteState>) -> Option<PcRemote
     state.info()
 }
 
-fn capture_loop(shared: Arc<Shared>) {
+/// Keep the running reverse remote in step with Settings → Input. Turning the
+/// preference off releases held buttons and rejects further injection.
+#[tauri::command]
+pub fn pc_remote_set_input(state: tauri::State<'_, RemoteState>, enabled: bool) -> Result<(), String> {
+    state.set_input_enabled(enabled);
+    Ok(())
+}
+
+fn capture_loop(
+    shared: Arc<Shared>,
+    mut capture: impl FnMut() -> Result<(Vec<u8>, Rect), String> + Send + 'static,
+) {
     let interval = Duration::from_millis(1000 / STREAM_FPS);
     while !shared.stop.load(Ordering::SeqCst) {
+        expire_controller(&shared);
         if shared.viewers.load(Ordering::SeqCst) == 0 {
             let slot = shared.frame.lock().unwrap();
             let _ = shared.frame_cv.wait_timeout(slot, Duration::from_millis(100)).unwrap();
             continue;
         }
         let started = Instant::now();
-        match capture_one() {
-            Ok((jpeg, _)) => {
+        match capture() {
+            Ok((jpeg, rect)) => {
+                shared.capture_ok.store(true, Ordering::SeqCst);
                 let mut slot = shared.frame.lock().unwrap();
                 slot.seq += 1;
                 slot.jpeg = Arc::new(jpeg);
+                slot.rect = rect;
                 drop(slot);
                 shared.frame_cv.notify_all();
             }
             Err(e) => {
+                shared.capture_ok.store(false, Ordering::SeqCst);
                 eprintln!("lynko pc-remote capture failed: {e}");
                 thread::sleep(Duration::from_millis(500));
                 continue;
@@ -258,151 +429,229 @@ fn capture_loop(shared: Arc<Shared>) {
         }
         let spent = started.elapsed();
         if spent < interval {
-            thread::sleep(interval - spent);
+            // Sleep in short slices so Stop does not wait out the frame interval.
+            let mut left = interval - spent;
+            while !left.is_zero() && !shared.stop.load(Ordering::SeqCst) {
+                let step = left.min(Duration::from_millis(50));
+                thread::sleep(step);
+                left = left.saturating_sub(step);
+            }
         }
+    }
+    expire_controller(&shared);
+}
+
+/// Release input owned by a vanished controller (closed tab, Wi-Fi drop).
+fn expire_controller(shared: &Shared) {
+    let mut input = shared.input.lock().unwrap();
+    if input.owner.is_some() && input.last_seen.elapsed() > CONTROLLER_TIMEOUT {
+        {
+            let InputState { enigo, held, .. } = &mut *input;
+            if let Some(enigo) = enigo.as_mut() {
+                release_all_buttons(enigo, held);
+            }
+        }
+        input.owner = None;
     }
 }
 
-fn query_token(url: &str) -> Option<String> {
+fn query_param(url: &str, wanted: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
-        (k == "t").then(|| v.to_string())
+        (k == wanted).then(|| v.to_string())
     })
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
+fn query_token(url: &str) -> Option<String> {
+    query_param(url, "t")
 }
 
-fn text_response(status: u16, body: &'static str, content_type: &str) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(body.as_bytes().to_vec())
-        .with_status_code(StatusCode(status))
-        .with_header(header("Content-Type", content_type))
-        .with_header(header("Cache-Control", "no-store"))
+struct Pending(Arc<Shared>);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.pending_requests.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
-fn handle_request(shared: Arc<Shared>, mut req: tiny_http::Request) {
-    let url = req.url().to_string();
+fn respond(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+struct HttpRequest {
+    method: String,
+    url: String,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
+    const MAX_HEAD: usize = 16 * 1024;
+    let mut raw = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let head_end = loop {
+        if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        if raw.len() >= MAX_HEAD {
+            return Err("request headers too large".into());
+        }
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("incomplete request".into());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    };
+    let head = std::str::from_utf8(&raw[..head_end]).map_err(|_| "request headers are not UTF-8")?;
+    let mut lines = head.split("\r\n");
+    let first = lines.next().ok_or("missing request line")?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next().ok_or("missing method")?.to_string();
+    let url = parts.next().ok_or("missing URL")?.to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().map_err(|_| "invalid Content-Length")?;
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                return Err("chunked bodies are not supported".into());
+            }
+        }
+    }
+    if content_length > MAX_BODY as usize {
+        return Err("request body too large".into());
+    }
+    let mut body = raw[head_end..].to_vec();
+    if body.len() > content_length {
+        body.truncate(content_length);
+    }
+    let mut more = vec![0u8; content_length.saturating_sub(body.len())];
+    if !more.is_empty() {
+        stream.read_exact(&mut more).map_err(|e| e.to_string())?;
+        body.extend_from_slice(&more);
+    }
+    Ok(HttpRequest { method, url, body })
+}
+
+fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(INPUT_READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(INPUT_WRITE_TIMEOUT));
+    let _ = stream.set_nonblocking(false);
+    let req = match read_request(&mut stream) {
+        Ok(req) => req,
+        Err(e) => {
+            let _ = respond(&mut stream, 400, "Bad Request", "text/plain; charset=utf-8", e.as_bytes());
+            return;
+        }
+    };
+    let url = req.url;
     let path = url.split('?').next().unwrap_or("");
-    let token_ok = query_token(&url).as_deref() == Some(shared.token.as_str());
-
-    if !token_ok {
-        let _ = req.respond(text_response(403, "Forbidden", "text/plain; charset=utf-8"));
+    if query_token(&url).as_deref() != Some(shared.token.as_str()) {
+        let _ = respond(&mut stream, 403, "Forbidden", "text/plain; charset=utf-8", b"Forbidden");
         return;
     }
-
-    match (req.method(), path) {
-        (tiny_http::Method::Get, "/") | (tiny_http::Method::Get, "/index.html") => {
+    if shared.stop.load(Ordering::SeqCst) {
+        let _ = respond(&mut stream, 503, "Service Unavailable", "text/plain; charset=utf-8", b"Remote stopped");
+        return;
+    }
+    match (req.method.as_str(), path) {
+        ("GET", "/") | ("GET", "/index.html") => {
             let body = PAGE_HTML.replace("__TOKEN__", &shared.token);
-            let res = Response::from_data(body.into_bytes())
-                .with_header(header("Content-Type", "text/html; charset=utf-8"))
-                .with_header(header("Cache-Control", "no-store"))
-                .with_header(header("X-Content-Type-Options", "nosniff"));
-            let _ = req.respond(res);
+            let _ = respond(&mut stream, 200, "OK", "text/html; charset=utf-8", body.as_bytes());
         }
-        (tiny_http::Method::Get, "/ping") => {
-            let _ = req.respond(text_response(200, "ok", "text/plain; charset=utf-8"));
+        ("GET", "/ping") => {
+            let body: &[u8] = if shared.capture_ok.load(Ordering::SeqCst) { b"ok" } else { b"stale" };
+            let _ = respond(&mut stream, 200, "OK", "text/plain; charset=utf-8", body);
         }
-        (tiny_http::Method::Get, "/stream") => {
-            shared.viewers.fetch_add(1, Ordering::SeqCst);
-            shared.frame_cv.notify_all();
-            let reader = StreamReader::new(Arc::clone(&shared));
-            let res = Response::new(
-                StatusCode(200),
-                vec![
-                    header("Content-Type", "multipart/x-mixed-replace; boundary=lynkoframe"),
-                    header("Cache-Control", "no-store, no-cache, must-revalidate"),
-                    header("Pragma", "no-cache"),
-                    header("Connection", "close"),
-                ],
-                reader,
-                None,
-                None,
-            );
-            let _ = req.respond(res);
-        }
-        (tiny_http::Method::Post, "/input") => {
-            let mut body = String::new();
-            let read = req.as_reader().take(MAX_BODY).read_to_string(&mut body);
-            if read.is_err() {
-                let _ = req.respond(text_response(400, "Bad input", "application/json"));
+        ("GET", "/stream") => stream_frames(shared, stream),
+        ("POST", "/input") => {
+            let Ok(body) = String::from_utf8(req.body) else {
+                let _ = respond(&mut stream, 400, "Bad Request", "text/plain; charset=utf-8", b"Input must be short UTF-8 JSON");
                 return;
-            }
-            match apply_input(&shared, &body) {
+            };
+            let client = query_param(&url, "c").unwrap_or_else(|| "legacy".into());
+            match apply_input(&shared, &client, &body) {
                 Ok(()) => {
-                    let _ = req.respond(text_response(200, "{\"ok\":true}", "application/json"));
+                    let _ = respond(&mut stream, 200, "OK", "application/json", b"{\"ok\":true}");
                 }
-                Err(e) => {
-                    let _ = req.respond(Response::from_data(e.into_bytes()).with_status_code(StatusCode(400)));
+                Err(InputError::Conflict) => {
+                    let _ = respond(
+                        &mut stream,
+                        409,
+                        "Conflict",
+                        "text/plain; charset=utf-8",
+                        b"Another phone is controlling the PC. Try again in a few seconds.",
+                    );
+                }
+                Err(InputError::Bad(e)) => {
+                    let _ = respond(&mut stream, 400, "Bad Request", "text/plain; charset=utf-8", e.as_bytes());
                 }
             }
         }
         (_, "/") | (_, "/index.html") => {
-            let _ = req.respond(text_response(405, "Method not allowed", "text/plain; charset=utf-8"));
+            let _ = respond(&mut stream, 405, "Method Not Allowed", "text/plain; charset=utf-8", b"Method not allowed");
         }
         _ => {
-            let _ = req.respond(text_response(404, "Not found", "text/plain; charset=utf-8"));
+            let _ = respond(&mut stream, 404, "Not Found", "text/plain; charset=utf-8", b"Not found");
         }
     }
 }
 
-/// Multipart MJPEG reader. Waits for newer frames from the capture worker and
-/// emits `--lynkoframe` parts. Exits cleanly when the user stops the remote.
-struct StreamReader {
-    shared: Arc<Shared>,
-    last_seq: u64,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl StreamReader {
-    fn new(shared: Arc<Shared>) -> Self {
-        Self { shared, last_seq: 0, buf: Vec::new(), pos: 0 }
+/// Multipart MJPEG stream using this TCP connection's write timeout. The
+/// viewer count drops on every return path, including a dead client.
+fn stream_frames(shared: Arc<Shared>, mut stream: TcpStream) {
+    shared.viewers.fetch_add(1, Ordering::SeqCst);
+    shared.frame_cv.notify_all();
+    struct Viewer(Arc<Shared>);
+    impl Drop for Viewer {
+        fn drop(&mut self) {
+            self.0.viewers.fetch_sub(1, Ordering::SeqCst);
+        }
     }
-}
-
-impl Read for StreamReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos >= self.buf.len() {
-            self.buf.clear();
-            self.pos = 0;
-            let mut slot = self.shared.frame.lock().unwrap();
+    let _viewer = Viewer(Arc::clone(&shared));
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=lynkoframe\r\nCache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\nConnection: close\r\n\r\n";
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    let mut last_seq = 0u64;
+    while !shared.stop.load(Ordering::SeqCst) {
+        let jpeg = {
+            let mut slot = shared.frame.lock().unwrap();
             loop {
-                if self.shared.stop.load(Ordering::SeqCst) {
-                    return Ok(0);
+                if shared.stop.load(Ordering::SeqCst) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return;
                 }
-                if slot.seq > self.last_seq {
-                    break;
+                if slot.seq > last_seq {
+                    last_seq = slot.seq;
+                    break Arc::clone(&slot.jpeg);
                 }
-                let (next, _) = self
-                    .shared
-                    .frame_cv
-                    .wait_timeout(slot, Duration::from_millis(500))
-                    .unwrap();
-                slot = next;
+                slot = shared.frame_cv.wait_timeout(slot, Duration::from_millis(500)).unwrap().0;
             }
-            self.last_seq = slot.seq;
-            let jpeg = Arc::clone(&slot.jpeg);
-            drop(slot);
-            let head = format!(
-                "--lynkoframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                jpeg.len()
-            );
-            self.buf.extend_from_slice(head.as_bytes());
-            self.buf.extend_from_slice(&jpeg);
-            self.buf.extend_from_slice(b"\r\n");
+        };
+        let part = format!("--lynkoframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len());
+        // Don't hold the frame lock during network I/O: input and capture must
+        // keep making progress while a phone on weak Wi-Fi drains this write.
+        if stream.write_all(part.as_bytes()).is_err()
+            || stream.write_all(&jpeg).is_err()
+            || stream.write_all(b"\r\n").is_err()
+            || stream.flush().is_err()
+        {
+            return;
         }
-        let n = (self.buf.len() - self.pos).min(out.len());
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
-    }
-}
-
-impl Drop for StreamReader {
-    fn drop(&mut self) {
-        self.shared.viewers.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -446,14 +695,37 @@ enum InputAction {
     },
     Text {
         text: String,
+        #[serde(default)]
+        mods: Vec<String>,
     },
 }
 
-fn map_button(name: Option<&str>) -> Button {
+fn button_parts(name: Option<&str>) -> (usize, Button) {
     match name.unwrap_or("left") {
-        "right" => Button::Right,
-        "middle" => Button::Middle,
+        "right" => (1, Button::Right),
+        "middle" => (2, Button::Middle),
+        _ => (0, Button::Left),
+    }
+}
+
+fn map_button(name: Option<&str>) -> Button {
+    button_parts(name).1
+}
+
+fn button_for_slot(slot: usize) -> Button {
+    match slot {
+        1 => Button::Right,
+        2 => Button::Middle,
         _ => Button::Left,
+    }
+}
+
+fn release_all_buttons(enigo: &mut Enigo, held: &mut [bool; 3]) {
+    for (slot, down) in held.iter_mut().enumerate() {
+        if *down {
+            *down = false;
+            let _ = enigo.button(button_for_slot(slot), Direction::Release);
+        }
     }
 }
 
@@ -504,8 +776,8 @@ fn abs_point(rect: &Rect, nx: f64, ny: f64) -> (i32, i32) {
     let nx = nx.clamp(0.0, 1.0);
     let ny = ny.clamp(0.0, 1.0);
     (
-        rect.x + (nx * rect.w as f64).round() as i32,
-        rect.y + (ny * rect.h as f64).round() as i32,
+        rect.x + (nx * (rect.w - 1).max(0) as f64).round() as i32,
+        rect.y + (ny * (rect.h - 1).max(0) as f64).round() as i32,
     )
 }
 
@@ -514,14 +786,57 @@ fn bounded(value: Option<u32>, max: u32) -> u32 {
     value.unwrap_or(1).clamp(1, max)
 }
 
-fn apply_input(shared: &Shared, body: &str) -> Result<(), String> {
+enum InputError {
+    Bad(String),
+    Conflict,
+}
+
+impl From<String> for InputError {
+    fn from(message: String) -> Self {
+        InputError::Bad(message)
+    }
+}
+
+impl From<&str> for InputError {
+    fn from(message: &str) -> Self {
+        InputError::Bad(message.to_string())
+    }
+}
+
+fn apply_input(shared: &Shared, client: &str, body: &str) -> Result<(), InputError> {
     let action: InputAction = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let mut guard = shared.input.lock().unwrap();
-    if guard.is_none() {
-        let enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-        *guard = Some(enigo);
+    if shared.stop.load(Ordering::SeqCst) {
+        return Err("Remote is stopped".into());
     }
-    let enigo = guard.as_mut().unwrap();
+    if !shared.input_enabled.load(Ordering::SeqCst) {
+        return Err("Desktop input is turned off in Settings".into());
+    }
+    let now = Instant::now();
+    if guard.owner.as_deref() != Some(client) {
+        if guard.owner.is_some() {
+            if now.duration_since(guard.last_seen) <= CONTROLLER_TIMEOUT {
+                return Err(InputError::Conflict);
+            }
+            {
+                let InputState { enigo, held, .. } = &mut *guard;
+                if let Some(enigo) = enigo.as_mut() {
+                    release_all_buttons(enigo, held);
+                }
+            }
+            guard.owner = None;
+        }
+        guard.owner = Some(client.to_string());
+    }
+    guard.last_seen = now;
+    if guard.enigo.is_none() {
+        let enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+        guard.enigo = Some(enigo);
+    }
+    // Pair input with the geometry of the newest frame, not first-frame size.
+    let rect = shared.frame.lock().unwrap().rect;
+    let InputState { enigo, held, .. } = &mut *guard;
+    let enigo = enigo.as_mut().unwrap();
 
     match action {
         InputAction::MoveRel { dx, dy } => {
@@ -532,16 +847,21 @@ fn apply_input(shared: &Shared, body: &str) -> Result<(), String> {
             }
         }
         InputAction::MoveTo { x, y } => {
-            let (px, py) = abs_point(&shared.rect, x, y);
+            let (px, py) = abs_point(&rect, x, y);
             enigo.move_mouse(px, py, Coordinate::Abs).map_err(|e| e.to_string())?;
         }
         InputAction::Down { x, y, button } => {
-            let (px, py) = abs_point(&shared.rect, x, y);
+            let (slot, b) = button_parts(button.as_deref());
+            let (px, py) = abs_point(&rect, x, y);
             enigo.move_mouse(px, py, Coordinate::Abs).map_err(|e| e.to_string())?;
-            enigo.button(map_button(button.as_deref()), Direction::Press).map_err(|e| e.to_string())?;
+            enigo.button(b, Direction::Press).map_err(|e| e.to_string())?;
+            held[slot] = true;
         }
         InputAction::Up { button } => {
-            enigo.button(map_button(button.as_deref()), Direction::Release).map_err(|e| e.to_string())?;
+            let (slot, b) = button_parts(button.as_deref());
+            let result = enigo.button(b, Direction::Release);
+            held[slot] = false;
+            result.map_err(|e| e.to_string())?;
         }
         InputAction::Click { button } => {
             let b = map_button(button.as_deref());
@@ -561,30 +881,63 @@ fn apply_input(shared: &Shared, body: &str) -> Result<(), String> {
             let k = map_key(&key).ok_or_else(|| format!("unknown key: {key}"))?;
             let pressed: Vec<Key> = mods.iter().filter_map(|m| map_mod(m)).collect();
             let repeat = bounded(count, 50);
-            for m in &pressed {
-                enigo.key(*m, Direction::Press).map_err(|e| e.to_string())?;
-            }
-            let mut result = Ok(());
-            for _ in 0..repeat {
-                if let Err(e) = enigo.key(k, Direction::Click) {
-                    result = Err(e.to_string());
+            let mut first_press_error = None;
+            for (i, m) in pressed.iter().enumerate() {
+                if let Err(e) = enigo.key(*m, Direction::Press) {
+                    first_press_error = Some((i, e.to_string()));
                     break;
                 }
             }
-            // Always release modifiers, even if the key itself failed, so the
-            // desktop never gets stuck with Ctrl held down.
-            for m in pressed.iter().rev() {
-                let _ = enigo.key(*m, Direction::Release);
-            }
+            let result = match first_press_error {
+                Some((num_pressed, e)) => {
+                    for m in pressed[..num_pressed].iter().rev() {
+                        let _ = enigo.key(*m, Direction::Release);
+                    }
+                    Err(e)
+                }
+                None => {
+                    let mut err = None;
+                    for _ in 0..repeat {
+                        if let Err(e) = enigo.key(k, Direction::Click) {
+                            err = Some(e.to_string());
+                            break;
+                        }
+                    }
+                    // Always release modifiers, even if the key itself failed,
+                    // so the desktop never gets stuck with Ctrl held down.
+                    for m in pressed.iter().rev() {
+                        let _ = enigo.key(*m, Direction::Release);
+                    }
+                    match err { Some(e) => Err(e), None => Ok(()) }
+                }
+            };
             result?;
         }
-        InputAction::Text { text } => {
+        InputAction::Text { text, mods } => {
             if text.chars().count() > 4096 {
                 return Err("text too long".into());
             }
-            if !text.is_empty() {
-                enigo.text(&text).map_err(|e| e.to_string())?;
+            if text.is_empty() {
+                return Ok(());
             }
+            let pressed: Vec<Key> = mods.iter().filter_map(|m| map_mod(m)).collect();
+            let mut pressed_count = 0usize;
+            let mut press_error = None;
+            for m in &pressed {
+                if let Err(e) = enigo.key(*m, Direction::Press) {
+                    press_error = Some(e.to_string());
+                    break;
+                }
+                pressed_count += 1;
+            }
+            let result = match press_error {
+                Some(e) => Err(e),
+                None => enigo.text(&text).map_err(|e| e.to_string()),
+            };
+            for m in pressed[..pressed_count].iter().rev() {
+                let _ = enigo.key(*m, Direction::Release);
+            }
+            result?;
         }
     }
     Ok(())
@@ -611,9 +964,26 @@ mod tests {
         let rect = Rect { x: -100, y: 20, w: 1000, h: 500 };
         assert_eq!(abs_point(&rect, 0.0, 0.0), (-100, 20));
         assert_eq!(abs_point(&rect, 0.5, 0.5), (400, 270));
-        assert_eq!(abs_point(&rect, 1.0, 1.0), (900, 520));
+        // Normalized edges land on the last monitor pixel, not one past it.
+        assert_eq!(abs_point(&rect, 1.0, 1.0), (899, 519));
         // Out-of-range values clamp instead of reaching another monitor.
-        assert_eq!(abs_point(&rect, 2.0, -1.0), (900, 20));
+        assert_eq!(abs_point(&rect, 2.0, -1.0), (899, 20));
+    }
+
+    #[test]
+    fn lan_candidate_prefers_real_adapter_over_vpn_and_virtual() {
+        let wifi = ("Wi-Fi".to_string(), std::net::Ipv4Addr::new(192, 168, 1, 20));
+        let vpn = ("WireGuard Tunnel".to_string(), std::net::Ipv4Addr::new(10, 8, 0, 2));
+        let wsl = ("vEthernet (WSL)".to_string(), std::net::Ipv4Addr::new(172, 22, 0, 1));
+        let docker = ("docker0".to_string(), std::net::Ipv4Addr::new(172, 17, 0, 1));
+        let candidates = vec![vpn.clone(), wsl.clone(), docker, wifi.clone()];
+        assert_eq!(best_lan_candidate(&candidates, Some(vpn.1)), Some(wifi.1));
+        // A VPN default route must not beat the physical LAN address.
+        assert_eq!(best_lan_candidate(&[vpn.clone(), wifi.clone()], Some(vpn.1)), Some(wifi.1));
+        // Public and link-local addresses are never offered to the phone.
+        let public = ("Wi-Fi".to_string(), std::net::Ipv4Addr::new(8, 8, 8, 8));
+        let link_local = ("Ethernet".to_string(), std::net::Ipv4Addr::new(169, 254, 1, 2));
+        assert_eq!(best_lan_candidate(&[public, link_local], None), None);
     }
 
     #[test]
@@ -713,10 +1083,17 @@ mod e2e_tests {
         }
     }
 
+    fn fake_capture() -> Result<(Vec<u8>, Rect), String> {
+        let mut jpeg = Vec::with_capacity(2048);
+        jpeg.extend_from_slice(&[0xFF, 0xD8]);
+        jpeg.resize(2048, 0x42);
+        Ok((jpeg, Rect { x: 0, y: 0, w: 1920, h: 1080 }))
+    }
+
     #[test]
     fn server_serves_page_stream_input_and_stops() {
         let state = RemoteState::default();
-        let info = start_in(&state.running).expect("start remote");
+        let info = start_in(&state.running, true, fake_capture).expect("start remote");
         let port = info.port;
         let token = query_token(&info.url).expect("token in URL");
         assert!(token.len() >= 32, "token should be a 128-bit random value");
@@ -724,7 +1101,7 @@ mod e2e_tests {
         assert!(info.url.ends_with(&format!(":{port}/?t={token}")), "{}", info.url);
 
         // Start is idempotent while running: same listener, no second bind.
-        assert_eq!(start_in(&state.running).unwrap().url, info.url);
+        assert_eq!(start_in(&state.running, true, fake_capture).unwrap().url, info.url);
 
         // 1) Phone page, with the token injected for its fetch/stream URLs.
         let page = request(port, "GET", &format!("/?t={token}"), None);
@@ -796,6 +1173,15 @@ mod e2e_tests {
         assert_eq!(ok.body, br#"{"ok":true}"#.to_vec());
         let ok_text = request(port, "POST", &format!("/input?t={token}"), Some(r#"{"type":"text","text":""}"#));
         assert_eq!(ok_text.status, 200);
+        // A second browser tab cannot interleave input with the active one.
+        let other = request(
+            port,
+            "POST",
+            &format!("/input?t={token}&c=other-phone"),
+            Some(r#"{"type":"move_rel","dx":0,"dy":0}"#),
+        );
+        assert_eq!(other.status, 409);
+        assert!(String::from_utf8_lossy(&other.body).contains("Another phone"));
         for bad in [
             r#"{"type":"move_rel""#,
             r#"{"type":"nope"}"#,
@@ -805,6 +1191,15 @@ mod e2e_tests {
             let r = request(port, "POST", &format!("/input?t={token}"), Some(bad));
             assert_eq!(r.status, 400, "payload should be rejected: {bad}");
         }
+
+        // 5b) Switching Input off in Settings blocks an already-running remote.
+        state.set_input_enabled(false);
+        let off = request(port, "POST", &format!("/input?t={token}"), Some(r#"{"type":"move_rel","dx":0,"dy":0}"#));
+        assert_eq!(off.status, 400);
+        assert!(String::from_utf8_lossy(&off.body).contains("turned off"));
+        state.set_input_enabled(true);
+        let on = request(port, "POST", &format!("/input?t={token}"), Some(r#"{"type":"move_rel","dx":0,"dy":0}"#));
+        assert_eq!(on.status, 200);
 
         // 6) Unknown path.
         assert_eq!(request(port, "GET", &format!("/nope?t={token}"), None).status, 404);
@@ -823,6 +1218,19 @@ mod e2e_tests {
         assert!(closed, "listener still accepts connections after Stop");
     }
 
+    #[test]
+    fn disabled_input_is_enforced_for_new_sessions() {
+        let state = RemoteState::default();
+        state.set_input_enabled(false);
+        let info = start_in(&state.running, state.input_enabled.load(Ordering::SeqCst), fake_capture)
+            .expect("start remote with input off");
+        let token = query_token(&info.url).expect("token in URL");
+        let r = request(info.port, "POST", &format!("/input?t={token}"), Some(r#"{"type":"move_rel","dx":0,"dy":0}"#));
+        assert_eq!(r.status, 400);
+        assert!(String::from_utf8_lossy(&r.body).contains("turned off"));
+        stop_in(&state.running);
+    }
+
     /// Manual browser harness: starts the real server, prints its URL, and
     /// keeps it alive long enough for an external browser to open the page
     /// and prove the stream renders. Run with:
@@ -831,7 +1239,7 @@ mod e2e_tests {
     #[ignore = "manual harness: prints PC_REMOTE_URL and holds the server open"]
     fn browser_e2e_harness() {
         let state = RemoteState::default();
-        let info = start_in(&state.running).expect("start remote");
+        let info = start_in(&state.running, true, capture_one).expect("start remote");
         println!("PC_REMOTE_URL={}", info.url);
         for _ in 0..180 {
             thread::sleep(Duration::from_secs(1));

@@ -217,15 +217,24 @@
   const TAP_MS = 360;
   const PING_TIMEOUT_MS = 2000;    // a dead PC connection must not hang /ping
   const INPUT_TIMEOUT_MS = 4000;   // nor wedge the ordered input chain
+  const CLIENT = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
   let mode = "touch";              // "touch" (absolute) | "trackpad" (relative)
   let online = false;
   let hasFrame = false;
+  let captureStale = false;
   let streaming = false;
   let retryTimer = 0;
   let streamAttempt = 0;
+  let inputNotice = "";
+  let inputNoticeTimer = 0;
+  let inputPausedUntil = 0;
+  let composing = false;
 
-  let inputChain = Promise.resolve();
+  let inputQueue = [];
+  let inputRunning = false;
+  let inputEpoch = 0;
+  let inputAbort = null;
   let raf = 0;
   let pendingAbs = null;
   let pendingRel = { dx: 0, dy: 0 };
@@ -248,31 +257,146 @@
   const mods = new Set();
   let prevText = "";
 
-  function fetchTimed(url, opts, ms) {
+  function fetchTimed(url, opts, ms, outerSignal) {
     // fetch has no built-in timeout. Without this, a stopped PC (or a dropped
     // Wi-Fi link) leaves /ping pending forever, so the page never notices the
     // connection is gone and never shows the retry state.
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ms);
+    let timer = setTimeout(() => ctrl.abort(), ms);
+    const onAbort = () => ctrl.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) ctrl.abort();
+      else outerSignal.addEventListener("abort", onAbort, { once: true });
+    }
     const options = Object.assign({}, opts || {}, { signal: ctrl.signal });
-    return fetch(url, options).then(
-      (r) => { clearTimeout(timer); return r; },
-      (e) => { clearTimeout(timer); throw e; },
-    );
+    return fetch(url, options).finally(() => {
+      clearTimeout(timer);
+      if (outerSignal) outerSignal.removeEventListener("abort", onAbort);
+    });
+  }
+
+  function resetGestures() {
+    pts.clear();
+    activeTouch = null;
+    dragId = null;
+    tapCandidate = false;
+    gesture2 = false;
+    twoTapCandidate = false;
+    lastAvg = null;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    pendingAbs = null;
+    pendingRel = { dx: 0, dy: 0 };
+    relAcc = { x: 0, y: 0 };
+    scrollAcc = { x: 0, y: 0 };
+  }
+
+  function dropQueuedInput() {
+    inputEpoch++;
+    if (inputAbort) inputAbort.abort();
+    inputAbort = null;
+    inputQueue.length = 0;
+    resetGestures();
+  }
+
+  // pauseMs > 0 is temporary (another controller holds the PC); 0 keeps the
+  // notice up until an input succeeds, so a rejected action always explains
+  // itself instead of silently doing nothing.
+  function showInputNotice(text, pauseMs) {
+    clearTimeout(inputNoticeTimer);
+    inputNotice = text;
+    inputPausedUntil = pauseMs > 0 ? performance.now() + pauseMs : performance.now();
+    dropQueuedInput();
+    setStatus();
+    if (pauseMs > 0) {
+      inputNoticeTimer = setTimeout(() => {
+        inputNotice = "";
+        setStatus();
+      }, pauseMs);
+    }
+  }
+
+  function mergeQueuedMove(last, payload) {
+    if (!last || last.epoch !== inputEpoch) return false;
+    const a = last.payload;
+    if (a.type === "move_to" && payload.type === "move_to") {
+      a.x = payload.x;
+      a.y = payload.y;
+      return true;
+    }
+    if (a.type === "move_rel" && payload.type === "move_rel") {
+      const dx = a.dx + payload.dx;
+      const dy = a.dy + payload.dy;
+      if (Math.abs(dx) <= 4000 && Math.abs(dy) <= 4000) {
+        a.dx = dx;
+        a.dy = dy;
+        return true;
+      }
+    }
+    return false;
   }
 
   function send(payload) {
-    // One request at a time: input order is part of the contract (a click must
-    // never overtake the move that positioned it).
-    const opts = {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    };
-    inputChain = inputChain
-      .then(() => fetchTimed("/input?t=" + TOKEN, opts, INPUT_TIMEOUT_MS))
-      .then((r) => { if (!r.ok) throw new Error("input " + r.status); })
-      .catch(() => { /* the stream/ping indicator owns connection state */ });
+    // Serial worker: input order is part of the contract (a click must never
+    // overtake the move that positioned it). While one request is on the wire,
+    // repetitive motion coalesces into the queued tail instead of growing an
+    // unbounded backlog on weak Wi-Fi. Epoch + abort discard stale input.
+    const epoch = inputEpoch;
+    const last = inputQueue[inputQueue.length - 1];
+    if ((payload.type === "move_to" || payload.type === "move_rel") && mergeQueuedMove(last, payload)) {
+      drainInput();
+      return;
+    }
+    inputQueue.push({ epoch, payload });
+    drainInput();
+  }
+
+  async function drainInput() {
+    if (inputRunning) return;
+    inputRunning = true;
+    try {
+      while (inputQueue.length) {
+        const item = inputQueue.shift();
+        if (item.epoch !== inputEpoch) continue;
+        if (performance.now() < inputPausedUntil) continue;
+        const epoch = item.epoch;
+        const ctrl = new AbortController();
+        inputAbort = ctrl;
+        try {
+          const r = await fetchTimed("/input?t=" + TOKEN + "&c=" + CLIENT, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(item.payload),
+          }, INPUT_TIMEOUT_MS, ctrl.signal);
+          if (epoch !== inputEpoch) continue;
+          if (!r.ok) {
+            const detail = (await r.text().catch(() => "")).trim().slice(0, 180);
+            const err = new Error(detail || ("Input rejected (" + r.status + ")"));
+            err.status = r.status;
+            throw err;
+          }
+          if (inputNotice) {
+            inputNotice = "";
+            clearTimeout(inputNoticeTimer);
+            setStatus();
+          }
+        } catch (err) {
+          if (epoch !== inputEpoch) continue;
+          if (err && err.status === 409) {
+            showInputNotice("Another phone is controlling the PC. Waiting a moment…", 3200);
+          } else if (err && err.status) {
+            showInputNotice("PC didn't accept input: " + (err.message || "rejected") + " Tap the screen to retry.", 0);
+          } else {
+            showInputNotice("Input didn't reach the PC — check connection", 2000);
+          }
+          break;
+        } finally {
+          if (inputAbort === ctrl) inputAbort = null;
+        }
+      }
+    } finally {
+      inputRunning = false;
+      inputAbort = null;
+    }
   }
 
   function scheduleMove() {
@@ -349,6 +473,10 @@
   }
 
   function setMode(next) {
+    if (next !== mode) {
+      if (activeTouch !== null) send({ type: "up", button: "left" });
+      resetGestures();
+    }
     mode = next;
     modeBtn.textContent = mode === "touch" ? "Touch" : "Trackpad";
     modeBtn.classList.toggle("on", mode === "trackpad");
@@ -362,12 +490,15 @@
   });
 
   function setStatus() {
-    if (online && hasFrame) {
+    if (online && hasFrame && !captureStale && !inputNotice) {
       status.hidden = true;
       return;
     }
     status.hidden = false;
-    statusBox.textContent = online ? "Loading your PC screen…" : "Connection lost — retrying…";
+    if (!online) statusBox.textContent = "Connection lost — retrying… If this continues, PC remote may have stopped; open the current URL in Settings on the PC.";
+    else if (inputNotice) statusBox.textContent = inputNotice;
+    else if (captureStale) statusBox.textContent = "PC screen capture unavailable — retrying…";
+    else statusBox.textContent = "Loading your PC screen…";
   }
 
   function startStream() {
@@ -392,26 +523,28 @@
   });
 
   async function ping() {
+    let next = 1500;
     try {
       const r = await fetchTimed("/ping?t=" + TOKEN, { cache: "no-store" }, PING_TIMEOUT_MS);
-      online = r.ok;
+      const body = r.ok ? (await r.text()).trim() : "";
+      online = r.ok && (body === "ok" || body === "stale");
+      captureStale = online && body === "stale";
     } catch {
       online = false;
+      captureStale = false;
     }
     if (!online) {
       streaming = false;
       hasFrame = false;
+      captureStale = false;
       // Drop queued input so a network blip cannot replay stale taps later.
-      inputChain = Promise.resolve();
-      pendingAbs = null;
-      pendingRel = { dx: 0, dy: 0 };
-      relAcc = { x: 0, y: 0 };
-      scrollAcc = { x: 0, y: 0 };
+      dropQueuedInput();
+      next = 800;
     } else if (!streaming) {
       startStream();
     }
     setStatus();
-    setTimeout(ping, online ? 1500 : 800);
+    setTimeout(ping, next);
   }
 
   function onDown(e) {
@@ -419,6 +552,7 @@
     if (document.activeElement === type) type.blur();
     try { stage.setPointerCapture(e.pointerId); } catch { /* older WebView */ }
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!online || performance.now() < inputPausedUntil) return;
 
     if (mode === "touch") {
       if (pts.size === 1) {
@@ -429,8 +563,9 @@
           send({ type: "down", x: p.x, y: p.y, button: "left" });
         }
       } else if (activeTouch !== null) {
-        // A second finger arrived mid-drag: lift the held button so the PC
-        // never keeps a stuck mouse-down. Direct mode is one-finger only.
+        // A second finger arrived mid-drag: finish any coalesced move, then
+        // lift the held button so the PC never keeps a stuck mouse-down.
+        flushMoves();
         send({ type: "up", button: "left" });
         activeTouch = null;
       }
@@ -447,6 +582,8 @@
       twoTapCandidate = false;
       lastAvg = null;
     } else if (pts.size === 2) {
+      // Keep any coalesced cursor movement ordered before the scroll gesture.
+      flushMoves();
       dragId = null;
       tapCandidate = false;
       gesture2 = true;
@@ -461,6 +598,7 @@
     if (!pts.has(e.pointerId)) return;
     e.preventDefault();
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!online || performance.now() < inputPausedUntil) return;
 
     if (mode === "touch") {
       if (e.pointerId === activeTouch) {
@@ -484,7 +622,13 @@
       return;
     }
 
-    if (!gesture2 && e.pointerId === dragId) {
+    if (gesture2) {
+      // Residual movement after one finger lifts cancels the two-finger tap
+      // but never becomes a drag or tap itself.
+      twoTapCandidate = false;
+      return;
+    }
+    if (e.pointerId === dragId) {
       const dx = e.clientX - lastSingle.x;
       const dy = e.clientY - lastSingle.y;
       lastSingle = { x: e.clientX, y: e.clientY };
@@ -499,10 +643,16 @@
   function release(e, cancelled) {
     if (!pts.has(e.pointerId)) return;
     pts.delete(e.pointerId);
+    if (cancelled) {
+      // A cancelled gesture must never leave a pending tap/two-finger click.
+      tapCandidate = false;
+      twoTapCandidate = false;
+    }
 
     if (mode === "touch") {
       if (e.pointerId === activeTouch) {
         if (!cancelled) flushMoves();
+        else { if (raf) { cancelAnimationFrame(raf); raf = 0; } pendingAbs = null; }
         send({ type: "up", button: "left" });
         activeTouch = null;
       }
@@ -557,45 +707,82 @@
     }
   }
 
-  function diffText(prev, next) {
-    let p = 0;
-    const maxP = Math.min(prev.length, next.length);
-    while (p < maxP && prev[p] === next[p]) p++;
-    let s = 0;
-    const maxS = Math.min(prev.length - p, next.length - p);
-    while (s < maxS && prev[prev.length - 1 - s] === next[next.length - 1 - s]) s++;
-    return { del: prev.length - p - s, ins: next.slice(p, next.length - s) };
+  function textUnits(text) {
+    // Code points, never UTF-16 code units: a supplementary emoji is one PC
+    // Backspace/character, not a surrogate pair counted as two.
+    return Array.from(text);
+  }
+
+  function takeMods() {
+    const held = Array.from(mods);
+    if (held.length) {
+      mods.clear();
+      renderMods();
+    }
+    return held;
+  }
+
+  function emitInserted(text) {
+    text = text.replace(/\r\n?/g, "\n");
+    const parts = text.split("\n");
+    let pendingMods = takeMods();
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        const key = { type: "key", key: "return" };
+        if (pendingMods.length) { key.mods = pendingMods; pendingMods = []; }
+        send(key);
+      }
+      if (!parts[i]) continue;
+      const chars = textUnits(parts[i]);
+      for (let at = 0; at < chars.length; at += 4096) {
+        const chunk = chars.slice(at, at + 4096).join("");
+        const payload = { type: "text", text: chunk };
+        if (pendingMods.length) { payload.mods = pendingMods; pendingMods = []; }
+        send(payload);
+      }
+    }
+    return parts.length > 1;
   }
 
   function syncText() {
+    if (composing) return;
     const next = type.value;
     if (next === prevText) return;
-    const d = diffText(prevText, next);
+    const prev = textUnits(prevText);
+    const cur = textUnits(next);
+    let prefix = 0;
+    const max = Math.min(prev.length, cur.length);
+    while (prefix < max && prev[prefix] === cur[prefix]) prefix++;
+    // The PC caret sits at the end of our text, so replace everything after
+    // the common prefix. Keeping a suffix would require moving the PC caret.
+    const deletions = prev.length - prefix;
+    const inserted = cur.slice(prefix).join("");
     prevText = next;
-    if (d.del > 0) send({ type: "key", key: "backspace", count: d.del });
-    if (!d.ins) return;
-    if (d.ins.indexOf("\n") !== -1) {
-      const parts = d.ins.split("\n");
-      for (let i = 0; i < parts.length; i++) {
-        if (i > 0) send({ type: "key", key: "return" });
-        if (parts[i]) send({ type: "text", text: parts[i] });
-      }
+    for (let left = deletions; left > 0; left -= 50) {
+      send({ type: "key", key: "backspace", count: Math.min(50, left) });
+    }
+    if (!inserted) return;
+    if (emitInserted(inserted)) {
       // A sent Return is not text on the PC, so drop the phone-side newline.
-      // Keeping it would make the next Backspace send a phantom key.
       type.value = "";
       prevText = "";
-      return;
     }
-    send({ type: "text", text: d.ins });
   }
 
+  type.addEventListener("compositionstart", () => { composing = true; });
+  type.addEventListener("compositionend", () => { composing = false; syncText(); });
   type.addEventListener("input", syncText);
   type.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.isComposing && !composing) {
       e.preventDefault();
       sendSpecial("return");
       type.value = "";
       prevText = "";
+    } else if (e.key === "Backspace" && !e.isComposing && !composing && type.value === "") {
+      // The phone buffer is empty (often right after Enter) but the PC may
+      // still have text or a newline to delete, so forward the native key.
+      e.preventDefault();
+      sendSpecial("backspace");
     }
   });
   type.addEventListener("focus", () => {
@@ -614,11 +801,7 @@
     else type.focus({ preventScroll: true });
   });
 
-  keys.addEventListener("pointerdown", (e) => {
-    const btn = e.target.closest("button");
-    if (!btn) return;
-    // Keep the textarea focused so the phone keyboard stays open.
-    e.preventDefault();
+  function activateKey(btn) {
     if (btn.dataset.mod) {
       if (mods.has(btn.dataset.mod)) mods.delete(btn.dataset.mod);
       else mods.add(btn.dataset.mod);
@@ -626,8 +809,9 @@
       return;
     }
     const key = btn.dataset.key;
+    if (!key) return;
     if (key === "backspace" && document.activeElement === type && type.value.length) {
-      type.value = type.value.slice(0, -1);
+      type.value = textUnits(type.value).slice(0, -1).join("");
       syncText();
       return;
     }
@@ -637,6 +821,21 @@
       return;
     }
     sendSpecial(key);
+  }
+
+  keys.addEventListener("pointerdown", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    // Keep the textarea focused so the phone keyboard stays open.
+    e.preventDefault();
+    activateKey(btn);
+  });
+  keys.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    // detail === 0 is keyboard/screen-reader activation; pointer taps already
+    // ran on pointerdown and must not send the key twice.
+    if (!btn || e.detail !== 0) return;
+    activateKey(btn);
   });
 
   // ------------------------------------------------------------- full screen
@@ -663,9 +862,18 @@
       if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
     } catch { /* unsupported or denied; harmless */ }
   }
+  function releaseLocalInputState() {
+    // Sticky modifiers are transient on the PC; clear the phone's pending UI.
+    mods.clear();
+    renderMods();
+    if (activeTouch !== null) send({ type: "up", button: "left" });
+    resetGestures();
+  }
+  window.addEventListener("blur", releaseLocalInputState);
   stage.addEventListener("pointerdown", keepAwake, { passive: true });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") keepAwake();
+    else releaseLocalInputState();
   });
 
   setMode("touch");

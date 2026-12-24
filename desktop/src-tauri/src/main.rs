@@ -2539,6 +2539,7 @@ fn main() {
             pc_remote::pc_remote_start,
             pc_remote::pc_remote_stop,
             pc_remote::pc_remote_status,
+            pc_remote::pc_remote_set_input,
             protocol_info,
             app_version,
             list_devices,

@@ -987,6 +987,13 @@ input.field:focus {
   user-select: text;
 }
 .pc-remote-copy { flex: none; }
+.pc-remote-error {
+  padding: 0 2px 12px;
+  color: var(--err);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 
 .screen-rail-stat {
   font-family: var(--mono);

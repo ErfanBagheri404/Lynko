@@ -34,6 +34,7 @@ anyhow = "1"
 # Phone-as-PC-remote: capture the desktop and inject mouse/keyboard (pc_remote.rs).
 xcap = "0.10.1"
 enigo = "0.6.1"
+if-addrs = "0.15.0"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 # The pure-Rust JPEG encoder takes ~850ms/frame at opt-level 0 (measured by

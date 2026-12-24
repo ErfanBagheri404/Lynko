@@ -2707,6 +2707,7 @@ dependencies = [
  "chrono",
  "enigo",
  "futures-util",
+ "if-addrs",
  "image",
  "lynko-core",
  "mdns-sd",
