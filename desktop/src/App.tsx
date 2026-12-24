@@ -1801,6 +1801,7 @@ function SettingsView(props: ShellProps) {
           Persisted under lynko-caps-<device-id>; a future track consults it. */}
       <DeviceCapsCard lang={lang} devices={props.devices} />
       </SetGroup>
+      <PcRemoteSection lang={lang} toast={props.toast} copyText={props.copyText} />
       <SetGroup title={T("sec_notifications")}>
         <div className="card">
           <SetRow title={T("desktop_notifs")} desc={T("desktop_notifs_desc")} on={toasts} onToggle={() => toggleToasts(!toasts)} />
@@ -1831,6 +1832,102 @@ function SettingsView(props: ShellProps) {
         </div>
       </SetGroup>
     </div>
+  );
+}
+
+/* Reverse remote (issue #43): the PC is the host and a phone browser is the
+   viewer/controller. Starting binds a random-token LAN server in Rust; this
+   panel only owns the link + QR display. The native Android client comes
+   later, so the QR intentionally points at a plain http URL. */
+interface PcRemoteInfo { url: string; port: number }
+
+function PcRemoteSection({ lang, toast, copyText }: {
+  lang: Lang;
+  toast: (msg: string, kind?: "info" | "ok" | "err") => void;
+  copyText: (text: string) => Promise<void>;
+}) {
+  const T = (k: string) => tr(lang, "settings", k);
+  const [info, setInfo] = useState<PcRemoteInfo | null>(null);
+  const [qr, setQr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api.invoke<PcRemoteInfo | null>("pc_remote_status")
+      .then((v) => { if (alive) setInfo(v); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    const url = info?.url;
+    if (!url) { setQr(""); return; }
+    let alive = true;
+    // Same dark-on-light polarity and quiet zone as the release QR; inverted
+    // phone-camera decoders are unreliable on a dark Settings card.
+    QRCode.toDataURL(url, {
+      width: 220,
+      margin: 4,
+      color: { dark: "#0a0b0d", light: "#ffffff" },
+    }).then((u) => { if (alive) setQr(u); }).catch(() => {});
+    return () => { alive = false; };
+  }, [info?.url]);
+
+  const start = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const next = await api.invoke<PcRemoteInfo>("pc_remote_start");
+      setInfo(next);
+    } catch (e) {
+      toast(String(e), "err");
+    } finally { setBusy(false); }
+  };
+
+  const stop = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.invoke("pc_remote_stop");
+      setInfo(null);
+    } catch (e) {
+      toast(String(e), "err");
+    } finally { setBusy(false); }
+  };
+
+  const copy = () => {
+    if (!info) return;
+    copyText(info.url)
+      .then(() => toast(T("pc_remote_copied"), "ok"))
+      .catch((e) => toast(String(e), "err"));
+  };
+
+  return (
+    <SetGroup title={extra(lang, "desktopControl")}>
+      <div className="card">
+        <div className="set-row">
+          <div className="what">
+            <strong>{T("pc_remote_title")}</strong>
+            <span>{T("pc_remote_desc")}</span>
+          </div>
+          <div className="ctl">
+            <button className="btn ghost" disabled={busy} onClick={info ? stop : start}>
+              {info ? T("pc_remote_stop") : T("pc_remote_start")}
+            </button>
+          </div>
+        </div>
+        {info && (
+          <div className="pc-remote-panel">
+            {qr && <img className="qr-img pc-remote-qr" src={qr} alt={T("pc_remote_scan")} />}
+            <div className="pc-remote-meta">
+              <span className="pc-remote-hint">{T("pc_remote_scan")}</span>
+              <code className="pc-remote-url">{info.url}</code>
+              <button className="btn ghost pc-remote-copy" onClick={copy}>{T("pc_remote_copy")}</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </SetGroup>
   );
 }
 

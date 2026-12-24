@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+mod pc_remote;
 mod preflight;
 mod share_receive;
 mod transfer_receive;
@@ -2463,6 +2464,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(pc_remote::RemoteState::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let paired = load_pairs(&handle);
@@ -2534,6 +2536,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             share_receive::answer_share, check_pairing_ready,
+            pc_remote::pc_remote_start,
+            pc_remote::pc_remote_stop,
+            pc_remote::pc_remote_status,
             protocol_info,
             app_version,
             list_devices,

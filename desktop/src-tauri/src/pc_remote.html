@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#090a0c">
+<meta name="color-scheme" content="dark">
+<title>Lynko — Phone remote</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #090a0c;
+    --bar: #111317;
+    --line: #26282e;
+    --line-strong: #3a3e47;
+    --ink: #e8e8ea;
+    --muted: #8b909a;
+    --signal: #e8e8ea;
+    --signal-ink: #090a0c;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    background: #000;
+    touch-action: none;
+    cursor: crosshair;
+  }
+  #screen {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    -webkit-user-drag: none;
+  }
+  #status {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 14px;
+    letter-spacing: .01em;
+    background: rgba(9, 10, 12, .55);
+  }
+  #status[hidden] { display: none; }
+  #status .box {
+    max-width: 340px;
+    padding: 14px 18px;
+    border: 1px solid var(--line);
+    background: rgba(17, 19, 23, .92);
+    line-height: 1.45;
+  }
+  #keys {
+    flex: none;
+    display: flex;
+    gap: 4px;
+    padding: 6px 8px;
+    overflow-x: auto;
+    background: var(--bar);
+    border-top: 1px solid var(--line);
+    scrollbar-width: none;
+  }
+  #keys[hidden] { display: none; }
+  #keys::-webkit-scrollbar { display: none; }
+  #keys button {
+    flex: none;
+    height: 34px;
+    min-width: 38px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  #keys button:active, #keys button.on {
+    background: var(--signal);
+    color: var(--signal-ink);
+    border-color: var(--signal);
+  }
+  #keys .sep { flex: none; width: 1px; margin: 4px 3px; background: var(--line); }
+  #bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 48px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background: var(--bar);
+    border-top: 1px solid var(--line);
+  }
+  #bar button {
+    flex: none;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  #bar button.on {
+    background: var(--signal);
+    color: var(--signal-ink);
+    border-color: var(--signal);
+  }
+  #hint {
+    min-width: 0;
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.3;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #type {
+    position: fixed;
+    left: 8px;
+    bottom: 64px;
+    width: 2px;
+    height: 2px;
+    padding: 0;
+    border: 0;
+    opacity: .01;
+    resize: none;
+    font-size: 16px;
+    pointer-events: none;
+  }
+  @media (max-width: 420px) {
+    #bar button { padding: 0 9px; font-size: 12px; }
+    #hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<main id="stage" aria-label="PC screen. Touch to control.">
+  <img id="screen" alt="" draggable="false">
+  <div id="status" role="status"><div class="box">Connecting to your PC…</div></div>
+</main>
+
+<div id="keys" hidden aria-label="Keyboard keys">
+  <button type="button" data-key="escape">Esc</button>
+  <button type="button" data-key="tab">Tab</button>
+  <button type="button" data-key="return">Enter</button>
+  <button type="button" data-key="backspace" aria-label="Backspace">⌫</button>
+  <span class="sep"></span>
+  <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+  <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+  <button type="button" data-key="left" aria-label="Left arrow">←</button>
+  <button type="button" data-key="right" aria-label="Right arrow">→</button>
+  <span class="sep"></span>
+  <button type="button" data-mod="ctrl">Ctrl</button>
+  <button type="button" data-mod="alt">Alt</button>
+  <button type="button" data-mod="shift">Shift</button>
+</div>
+
+<nav id="bar" aria-label="Remote controls">
+  <button id="modeBtn" type="button" aria-label="Switch between direct touch and trackpad">Touch</button>
+  <button id="kbBtn" type="button">Keyboard</button>
+  <button id="fsBtn" type="button">Full screen</button>
+  <span id="hint">Touch the screen directly</span>
+</nav>
+
+<textarea id="type" inputmode="text" enterkeyhint="send" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" aria-label="Type on your PC"></textarea>
+
+<script>
+(() => {
+  "use strict";
+
+  const TOKEN = "__TOKEN__";
+  const stage = document.getElementById("stage");
+  const screen = document.getElementById("screen");
+  const status = document.getElementById("status");
+  const statusBox = status.querySelector(".box");
+  const keys = document.getElementById("keys");
+  const bar = document.getElementById("bar");
+  const modeBtn = document.getElementById("modeBtn");
+  const kbBtn = document.getElementById("kbBtn");
+  const fsBtn = document.getElementById("fsBtn");
+  const hint = document.getElementById("hint");
+  const type = document.getElementById("type");
+
+  const REL_FACTOR = 1.7;          // CSS px → cursor px in trackpad mode
+  const SCROLL_FACTOR = 0.02;      // CSS px → wheel notches (enigo units)
+  const TAP_SLOP = 8;              // px of movement still counted as a tap
+  const TAP_MS = 360;
+
+  let mode = "touch";              // "touch" (absolute) | "trackpad" (relative)
+  let online = false;
+  let hasFrame = false;
+  let streaming = false;
+  let retryTimer = 0;
+  let streamAttempt = 0;
+
+  let inputChain = Promise.resolve();
+  let raf = 0;
+  let pendingAbs = null;
+  let pendingRel = { dx: 0, dy: 0 };
+  let relAcc = { x: 0, y: 0 };
+  let scrollAcc = { x: 0, y: 0 };
+
+  let activeTouch = null;          // pointer id driving absolute touch
+  let dragId = null;               // pointer id driving trackpad motion
+  let tapCandidate = false;
+  let tapStart = 0;
+  let tapMoved = 0;
+  let lastSingle = { x: 0, y: 0 };
+  let gesture2 = false;
+  let twoTapCandidate = false;
+  let twoStart = 0;
+  let twoMoved = 0;
+  let lastAvg = null;
+
+  const pts = new Map();
+  const mods = new Set();
+  let prevText = "";
+
+  function send(payload) {
+    // One request at a time: input order is part of the contract (a click must
+    // never overtake the move that positioned it).
+    inputChain = inputChain
+      .then(() => fetch("/input?t=" + TOKEN, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }))
+      .then((r) => { if (!r.ok) throw new Error("input " + r.status); })
+      .catch(() => { /* the stream/ping indicator owns connection state */ });
+  }
+
+  function scheduleMove() {
+    if (raf) return;
+    raf = requestAnimationFrame(flushMoves);
+  }
+
+  function flushMoves() {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (pendingAbs) {
+      const p = pendingAbs;
+      pendingAbs = null;
+      send({ type: "move_to", x: p.x, y: p.y });
+    }
+    if (pendingRel.dx || pendingRel.dy) {
+      relAcc.x += pendingRel.dx;
+      relAcc.y += pendingRel.dy;
+      pendingRel = { dx: 0, dy: 0 };
+      const ix = Math.trunc(relAcc.x);
+      const iy = Math.trunc(relAcc.y);
+      if (ix || iy) {
+        relAcc.x -= ix;
+        relAcc.y -= iy;
+        send({ type: "move_rel", dx: ix, dy: iy });
+      }
+    }
+  }
+
+  function queueScroll(dxPx, dyPx) {
+    // Natural scrolling: fingers moving up (negative screen delta) scroll the
+    // page down. enigo's positive unit is wheel-down on Windows.
+    scrollAcc.x += dxPx * SCROLL_FACTOR;
+    scrollAcc.y += dyPx * SCROLL_FACTOR;
+    const sx = Math.trunc(scrollAcc.x);
+    const sy = Math.trunc(scrollAcc.y);
+    if (sx || sy) {
+      scrollAcc.x -= sx;
+      scrollAcc.y -= sy;
+      send({ type: "scroll", dx: sx, dy: sy });
+    }
+  }
+
+  function contentBox() {
+    const r = stage.getBoundingClientRect();
+    const nw = screen.naturalWidth;
+    const nh = screen.naturalHeight;
+    if (!nw || !nh) return { left: r.left, top: r.top, width: r.width, height: r.height };
+    const scale = Math.min(r.width / nw, r.height / nh);
+    const w = nw * scale;
+    const h = nh * scale;
+    return {
+      left: r.left + (r.width - w) / 2,
+      top: r.top + (r.height - h) / 2,
+      width: w,
+      height: h,
+    };
+  }
+
+  function normPoint(clientX, clientY) {
+    const box = contentBox();
+    const nx = (clientX - box.left) / box.width;
+    const ny = (clientY - box.top) / box.height;
+    return {
+      x: Math.min(1, Math.max(0, nx)),
+      y: Math.min(1, Math.max(0, ny)),
+      inside: nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1,
+    };
+  }
+
+  function avgPoint() {
+    let x = 0, y = 0;
+    for (const p of pts.values()) { x += p.x; y += p.y; }
+    return { x: x / pts.size, y: y / pts.size };
+  }
+
+  function setMode(next) {
+    mode = next;
+    modeBtn.textContent = mode === "touch" ? "Touch" : "Trackpad";
+    modeBtn.classList.toggle("on", mode === "trackpad");
+    hint.textContent = mode === "touch"
+      ? "Touch the screen directly"
+      : "Drag to move · two fingers scroll · two-finger tap right-clicks";
+  }
+
+  modeBtn.addEventListener("click", () => {
+    setMode(mode === "touch" ? "trackpad" : "touch");
+  });
+
+  function setStatus() {
+    if (online && hasFrame) {
+      status.hidden = true;
+      return;
+    }
+    status.hidden = false;
+    statusBox.textContent = online ? "Loading your PC screen…" : "Connection lost — retrying…";
+  }
+
+  function startStream() {
+    if (streaming) return;
+    streaming = true;
+    hasFrame = false;
+    clearTimeout(retryTimer);
+    screen.src = "/stream?t=" + TOKEN + "&a=" + (++streamAttempt);
+  }
+
+  screen.addEventListener("load", () => {
+    hasFrame = true;
+    setStatus();
+  });
+  screen.addEventListener("error", () => {
+    streaming = false;
+    hasFrame = false;
+    setStatus();
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(startStream, 1500);
+  });
+
+  async function ping() {
+    try {
+      const r = await fetch("/ping?t=" + TOKEN, { cache: "no-store" });
+      online = r.ok;
+    } catch {
+      online = false;
+    }
+    if (!online) {
+      streaming = false;
+      hasFrame = false;
+    } else if (!streaming) {
+      startStream();
+    }
+    setStatus();
+    setTimeout(ping, 2000);
+  }
+
+  function onDown(e) {
+    e.preventDefault();
+    if (document.activeElement === type) type.blur();
+    try { stage.setPointerCapture(e.pointerId); } catch { /* older WebView */ }
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (mode === "touch") {
+      if (pts.size === 1) {
+        const p = normPoint(e.clientX, e.clientY);
+        if (p.inside) {
+          activeTouch = e.pointerId;
+          flushMoves();
+          send({ type: "down", x: p.x, y: p.y, button: "left" });
+        }
+      } else if (activeTouch !== null) {
+        // A second finger arrived mid-drag: lift the held button so the PC
+        // never keeps a stuck mouse-down. Direct mode is one-finger only.
+        send({ type: "up", button: "left" });
+        activeTouch = null;
+      }
+      return;
+    }
+
+    if (pts.size === 1) {
+      dragId = e.pointerId;
+      tapCandidate = true;
+      tapStart = performance.now();
+      tapMoved = 0;
+      lastSingle = { x: e.clientX, y: e.clientY };
+      gesture2 = false;
+      twoTapCandidate = false;
+      lastAvg = null;
+    } else if (pts.size === 2) {
+      dragId = null;
+      tapCandidate = false;
+      gesture2 = true;
+      twoTapCandidate = true;
+      twoStart = performance.now();
+      twoMoved = 0;
+      lastAvg = avgPoint();
+    }
+  }
+
+  function onMove(e) {
+    if (!pts.has(e.pointerId)) return;
+    e.preventDefault();
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (mode === "touch") {
+      if (e.pointerId === activeTouch) {
+        const p = normPoint(e.clientX, e.clientY);
+        pendingAbs = { x: p.x, y: p.y };
+        scheduleMove();
+      }
+      return;
+    }
+
+    if (pts.size >= 2) {
+      const now = avgPoint();
+      if (lastAvg) {
+        const dx = lastAvg.x - now.x;
+        const dy = lastAvg.y - now.y;
+        if (Math.abs(dx) + Math.abs(dy) > 0.5) queueScroll(dx, dy);
+        twoMoved += Math.abs(dx) + Math.abs(dy);
+      }
+      lastAvg = now;
+      if (twoMoved > 12) twoTapCandidate = false;
+      return;
+    }
+
+    if (!gesture2 && e.pointerId === dragId) {
+      const dx = e.clientX - lastSingle.x;
+      const dy = e.clientY - lastSingle.y;
+      lastSingle = { x: e.clientX, y: e.clientY };
+      tapMoved += Math.abs(dx) + Math.abs(dy);
+      if (tapMoved > TAP_SLOP) tapCandidate = false;
+      pendingRel.dx += dx * REL_FACTOR;
+      pendingRel.dy += dy * REL_FACTOR;
+      scheduleMove();
+    }
+  }
+
+  function release(e, cancelled) {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+
+    if (mode === "touch") {
+      if (e.pointerId === activeTouch) {
+        if (!cancelled) flushMoves();
+        send({ type: "up", button: "left" });
+        activeTouch = null;
+      }
+      return;
+    }
+
+    if (pts.size === 0) {
+      if (gesture2) {
+        if (!cancelled && twoTapCandidate && twoMoved <= 12 && performance.now() - twoStart < TAP_MS) {
+          send({ type: "click", button: "right" });
+        }
+        gesture2 = false;
+        twoTapCandidate = false;
+      } else if (!cancelled && tapCandidate && e.pointerId === dragId
+          && tapMoved <= TAP_SLOP && performance.now() - tapStart < TAP_MS) {
+        flushMoves();
+        send({ type: "click", button: "left" });
+      } else {
+        flushMoves();
+      }
+      dragId = null;
+      tapCandidate = false;
+      lastAvg = null;
+      return;
+    }
+
+    // One finger left after a two-finger gesture: keep suppressing cursor
+    // movement/click until the gesture fully ends.
+    if (gesture2) {
+      dragId = null;
+      lastAvg = null;
+    }
+  }
+
+  stage.addEventListener("pointerdown", onDown, { passive: false });
+  stage.addEventListener("pointermove", onMove, { passive: false });
+  stage.addEventListener("pointerup", (e) => release(e, false));
+  stage.addEventListener("pointercancel", (e) => release(e, true));
+  stage.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  // ---------------------------------------------------------------- keyboard
+
+  function sendSpecial(key) {
+    send({ type: "key", key, mods: Array.from(mods) });
+    mods.clear();
+    renderMods();
+  }
+
+  function renderMods() {
+    for (const b of keys.querySelectorAll("[data-mod]")) {
+      b.classList.toggle("on", mods.has(b.dataset.mod));
+    }
+  }
+
+  function diffText(prev, next) {
+    let p = 0;
+    const maxP = Math.min(prev.length, next.length);
+    while (p < maxP && prev[p] === next[p]) p++;
+    let s = 0;
+    const maxS = Math.min(prev.length - p, next.length - p);
+    while (s < maxS && prev[prev.length - 1 - s] === next[next.length - 1 - s]) s++;
+    return { del: prev.length - p - s, ins: next.slice(p, next.length - s) };
+  }
+
+  function syncText() {
+    const next = type.value;
+    if (next === prevText) return;
+    const d = diffText(prevText, next);
+    prevText = next;
+    if (d.del > 0) send({ type: "key", key: "backspace", count: d.del });
+    if (!d.ins) return;
+    if (d.ins.indexOf("\n") !== -1) {
+      const parts = d.ins.split("\n");
+      for (let i = 0; i < parts.length; i++) {
+        if (i > 0) send({ type: "key", key: "return" });
+        if (parts[i]) send({ type: "text", text: parts[i] });
+      }
+      // A sent Return is not text on the PC, so drop the phone-side newline.
+      // Keeping it would make the next Backspace send a phantom key.
+      type.value = "";
+      prevText = "";
+      return;
+    }
+    send({ type: "text", text: d.ins });
+  }
+
+  type.addEventListener("input", syncText);
+  type.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      sendSpecial("return");
+      type.value = "";
+      prevText = "";
+    }
+  });
+  type.addEventListener("focus", () => {
+    keys.hidden = false;
+    kbBtn.classList.add("on");
+  });
+  type.addEventListener("blur", () => {
+    keys.hidden = true;
+    kbBtn.classList.remove("on");
+    mods.clear();
+    renderMods();
+  });
+
+  kbBtn.addEventListener("click", () => {
+    if (document.activeElement === type) type.blur();
+    else type.focus({ preventScroll: true });
+  });
+
+  keys.addEventListener("pointerdown", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    // Keep the textarea focused so the phone keyboard stays open.
+    e.preventDefault();
+    if (btn.dataset.mod) {
+      if (mods.has(btn.dataset.mod)) mods.delete(btn.dataset.mod);
+      else mods.add(btn.dataset.mod);
+      renderMods();
+      return;
+    }
+    const key = btn.dataset.key;
+    if (key === "backspace" && document.activeElement === type && type.value.length) {
+      type.value = type.value.slice(0, -1);
+      syncText();
+      return;
+    }
+    if (key === "return") {
+      sendSpecial("return");
+      if (document.activeElement === type) { type.value = ""; prevText = ""; }
+      return;
+    }
+    sendSpecial(key);
+  });
+
+  // ------------------------------------------------------------- full screen
+
+  function syncFullscreenButton() {
+    const fs = document.fullscreenElement;
+    fsBtn.textContent = fs ? "Exit full" : "Full screen";
+    fsBtn.classList.toggle("on", !!fs);
+  }
+  if (!document.documentElement.requestFullscreen) {
+    fsBtn.hidden = true;
+  } else {
+    fsBtn.addEventListener("click", () => {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else document.documentElement.requestFullscreen().catch(() => {});
+    });
+    document.addEventListener("fullscreenchange", syncFullscreenButton);
+  }
+
+  // Keep the phone awake while controlling. Re-request on return to the tab.
+  let wakeLock = null;
+  async function keepAwake() {
+    try {
+      if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+    } catch { /* unsupported or denied; harmless */ }
+  }
+  stage.addEventListener("pointerdown", keepAwake, { passive: true });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") keepAwake();
+  });
+
+  setMode("touch");
+  startStream();
+  ping();
+})();
+</script>
+</body>
+</html>
