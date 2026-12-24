@@ -215,6 +215,8 @@
   const SCROLL_FACTOR = 0.02;      // CSS px → wheel notches (enigo units)
   const TAP_SLOP = 8;              // px of movement still counted as a tap
   const TAP_MS = 360;
+  const PING_TIMEOUT_MS = 2000;    // a dead PC connection must not hang /ping
+  const INPUT_TIMEOUT_MS = 4000;   // nor wedge the ordered input chain
 
   let mode = "touch";              // "touch" (absolute) | "trackpad" (relative)
   let online = false;
@@ -246,15 +248,29 @@
   const mods = new Set();
   let prevText = "";
 
+  function fetchTimed(url, opts, ms) {
+    // fetch has no built-in timeout. Without this, a stopped PC (or a dropped
+    // Wi-Fi link) leaves /ping pending forever, so the page never notices the
+    // connection is gone and never shows the retry state.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    const options = Object.assign({}, opts || {}, { signal: ctrl.signal });
+    return fetch(url, options).then(
+      (r) => { clearTimeout(timer); return r; },
+      (e) => { clearTimeout(timer); throw e; },
+    );
+  }
+
   function send(payload) {
     // One request at a time: input order is part of the contract (a click must
     // never overtake the move that positioned it).
+    const opts = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    };
     inputChain = inputChain
-      .then(() => fetch("/input?t=" + TOKEN, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }))
+      .then(() => fetchTimed("/input?t=" + TOKEN, opts, INPUT_TIMEOUT_MS))
       .then((r) => { if (!r.ok) throw new Error("input " + r.status); })
       .catch(() => { /* the stream/ping indicator owns connection state */ });
   }
@@ -371,12 +387,13 @@
     hasFrame = false;
     setStatus();
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(startStream, 1500);
+    // Ping owns recovery while offline; only retry the image while online.
+    retryTimer = setTimeout(() => { if (online) startStream(); }, 1500);
   });
 
   async function ping() {
     try {
-      const r = await fetch("/ping?t=" + TOKEN, { cache: "no-store" });
+      const r = await fetchTimed("/ping?t=" + TOKEN, { cache: "no-store" }, PING_TIMEOUT_MS);
       online = r.ok;
     } catch {
       online = false;
@@ -384,11 +401,17 @@
     if (!online) {
       streaming = false;
       hasFrame = false;
+      // Drop queued input so a network blip cannot replay stale taps later.
+      inputChain = Promise.resolve();
+      pendingAbs = null;
+      pendingRel = { dx: 0, dy: 0 };
+      relAcc = { x: 0, y: 0 };
+      scrollAcc = { x: 0, y: 0 };
     } else if (!streaming) {
       startStream();
     }
     setStatus();
-    setTimeout(ping, 2000);
+    setTimeout(ping, online ? 1500 : 800);
   }
 
   function onDown(e) {
