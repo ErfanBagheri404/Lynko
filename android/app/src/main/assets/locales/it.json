@@ -4,6 +4,17 @@
     "tagline": "il tuo telefono, sul desktop"
   },
   "phone": {
+    "pc_remote_title": "Control computer",
+    "pc_remote_done": "Done",
+    "pc_remote_touch": "Touch",
+    "pc_remote_trackpad": "Trackpad",
+    "pc_remote_live": "Controlling computer",
+    "pc_remote_stopped": "Remote stopped",
+    "pc_remote_failed": "Could not start remote control",
+    "pc_remote_disconnected": "Computer not connected",
+    "pc_remote_connecting": "Connecting to computer…",
+    "pc_remote_type_hint": "Type to computer",
+    "pc_remote_send": "Send",
     "status_not_running": "Non in esecuzione",
     "status_waiting": "Attivo — in attesa del desktop",
     "status_subtitle_waiting": "L'app sul desktop dovrebbe elencare questo telefono. Abbinalo da lì.",

@@ -4,6 +4,17 @@
     "tagline": "گوشی‌ات، روی دسکتاپت"
   },
   "phone": {
+    "pc_remote_title": "Control computer",
+    "pc_remote_done": "Done",
+    "pc_remote_touch": "Touch",
+    "pc_remote_trackpad": "Trackpad",
+    "pc_remote_live": "Controlling computer",
+    "pc_remote_stopped": "Remote stopped",
+    "pc_remote_failed": "Could not start remote control",
+    "pc_remote_disconnected": "Computer not connected",
+    "pc_remote_connecting": "Connecting to computer…",
+    "pc_remote_type_hint": "Type to computer",
+    "pc_remote_send": "Send",
     "status_not_running": "در حال اجرا نیست",
     "status_waiting": "فعال — در انتظار دسکتاپ شما",
     "status_subtitle_waiting": "دسکتاپ باید الان این گوشی را ببیند. از آنجا جفت کنید.",

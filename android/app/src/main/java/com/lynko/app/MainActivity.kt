@@ -145,6 +145,10 @@ class MainActivity : AppCompatActivity() {
         shareTab = screenTab
         screenTab.onChoose = { pickShareFile(false) }
         screenTab.onReceive = { startLinkService() }
+        screenTab.onControlPc = {
+            if (!PhoneState.link) showFeedback(Loc.t("phone", "pc_remote_disconnected"))
+            else startActivity(Intent(this, RemotePcActivity::class.java))
+        }
         screenTab.onPickFile = { pickShareFile(false) }
         screenTab.onPickMedia = { pickShareFile(true) }
         screenTab.onPickText = { showTextDialog() }

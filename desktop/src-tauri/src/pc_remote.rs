@@ -19,12 +19,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use tauri::Manager;
 
 /// Source frame is downscaled to at most this width before JPEG encoding.
 /// 1280 keeps text legible while holding at roughly 1–4 MB/s on Wi-Fi.
 const STREAM_MAX_WIDTH: u32 = 1280;
-const STREAM_QUALITY: u8 = 55;
-const STREAM_FPS: u64 = 10;
+const STREAM_QUALITY: u8 = 52;
+const STREAM_FPS: u64 = 15;
 const MAX_BODY: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +83,12 @@ struct Shared {
     frame: Mutex<Frame>,
     frame_cv: Condvar,
     viewers: AtomicUsize,
+    /// Native in-app client: frames are pushed over the live link socket.
+    /// `link_active` keeps capture alive without an HTTP viewer, and the
+    /// capacity-1 `link_frames` channel makes newest-frame-wins backpressure:
+    /// a busy writer drops stale frames instead of growing a lag queue.
+    link_frames: Mutex<Option<tokio::sync::mpsc::Sender<tokio_tungstenite::tungstenite::Message>>>,
+    link_active: AtomicBool,
     pending_requests: AtomicUsize,
     input: Mutex<InputState>,
 }
@@ -105,6 +112,19 @@ impl Default for RemoteState {
 impl RemoteState {
     fn info(&self) -> Option<PcRemoteInfo> {
         self.running.lock().unwrap().as_ref().map(|r| r.info.clone())
+    }
+
+    /// Attach (or detach) the live control-link frame sink to the running
+    /// session. Attaching wakes capture when it was idle.
+    fn attach_link(&self, tx: Option<tokio::sync::mpsc::Sender<tokio_tungstenite::tungstenite::Message>>) {
+        if let Some(r) = self.running.lock().unwrap().as_ref() {
+            let active = tx.is_some();
+            *r.shared.link_frames.lock().unwrap() = tx;
+            r.shared.link_active.store(active, Ordering::SeqCst);
+            if active {
+                r.shared.frame_cv.notify_all();
+            }
+        }
     }
 
     /// Apply the desktop "Input" preference to an already-running session.
@@ -273,6 +293,8 @@ fn start_in(
         }),
         frame_cv: Condvar::new(),
         viewers: AtomicUsize::new(0),
+        link_frames: Mutex::new(None),
+        link_active: AtomicBool::new(false),
         pending_requests: AtomicUsize::new(0),
         input: Mutex::new(InputState::new()),
     });
@@ -373,15 +395,76 @@ fn stop_in(state: &Mutex<Option<Running>>) {
     }
 }
 
+/// Send a small control message to the phone over the live link.
+fn notify_phone(app: &tauri::AppHandle, t: &str, d: serde_json::Value) {
+    let st = app.state::<crate::LynkoState>();
+    let link = st.link.lock().unwrap();
+    if let Some(l) = link.as_ref().filter(|l| l.alive.load(Ordering::SeqCst)) {
+        let msg = serde_json::json!({ "t": t, "d": d }).to_string();
+        let _ = l.tx.try_send(tokio_tungstenite::tungstenite::Message::text(msg));
+    }
+}
+
+/// Start remote desktop and, when a phone is linked, also push frames to the
+/// native in-app viewer over the existing WebSocket (capacity-1 frame sink).
 #[tauri::command]
-pub fn pc_remote_start(state: tauri::State<'_, RemoteState>) -> Result<PcRemoteInfo, String> {
-    start_in(&state.running, state.input_enabled.load(Ordering::SeqCst), capture_one)
+pub fn pc_remote_start(app: tauri::AppHandle, state: tauri::State<'_, RemoteState>) -> Result<PcRemoteInfo, String> {
+    let frame_tx = {
+        let st = app.state::<crate::LynkoState>();
+        let link = st.link.lock().unwrap();
+        link.as_ref()
+            .filter(|l| l.alive.load(Ordering::SeqCst))
+            .map(|l| l.frame_tx.clone())
+    };
+    let info = start_in(&state.running, state.input_enabled.load(Ordering::SeqCst), capture_one)?;
+    state.attach_link(frame_tx);
+    notify_phone(&app, "pc_remote_started", serde_json::json!({ "port": info.port, "url": info.url }));
+    Ok(info)
 }
 
 #[tauri::command]
-pub fn pc_remote_stop(state: tauri::State<'_, RemoteState>) -> Result<(), String> {
+pub fn pc_remote_stop(app: tauri::AppHandle, state: tauri::State<'_, RemoteState>) -> Result<(), String> {
     stop_in(&state.running);
+    notify_phone(&app, "pc_remote_stopped", serde_json::json!({}));
     Ok(())
+}
+
+/// Called by the link reader when the phone asks to start controlling the PC.
+pub fn start_for_link(app: &tauri::AppHandle, frame_tx: tokio::sync::mpsc::Sender<tokio_tungstenite::tungstenite::Message>) -> Result<PcRemoteInfo, String> {
+    let state = app.state::<RemoteState>();
+    let info = start_in(&state.running, state.input_enabled.load(Ordering::SeqCst), capture_one)?;
+    state.attach_link(Some(frame_tx));
+    Ok(info)
+}
+
+pub fn stop_for_app(app: &tauri::AppHandle) {
+    stop_in(&app.state::<RemoteState>().running);
+}
+
+/// Detach the link sink on disconnect. Returns true when a native session was
+/// using the link, so the caller can also tear down the HTTP server/session.
+pub fn detach_link_for_app(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<RemoteState>();
+    let guard = state.running.lock().unwrap();
+    if let Some(r) = guard.as_ref() {
+        if r.shared.link_active.swap(false, Ordering::SeqCst) {
+            *r.shared.link_frames.lock().unwrap() = None;
+            return true;
+        }
+    }
+    false
+}
+
+/// Apply one native input action arriving on the link. Ownership is fixed to
+/// the link client, so the HTTP page cannot steal an in-progress drag.
+pub fn input_for_app(app: &tauri::AppHandle, body: &str) -> Result<(), String> {
+    let state = app.state::<RemoteState>();
+    let guard = state.running.lock().unwrap();
+    let r = guard.as_ref().ok_or("Remote is not running")?;
+    apply_input(&r.shared, "phone", body).map_err(|e| match e {
+        InputError::Conflict => "Another controller is active".to_string(),
+        InputError::Bad(msg) => msg,
+    })
 }
 
 #[tauri::command]
@@ -404,7 +487,7 @@ fn capture_loop(
     let interval = Duration::from_millis(1000 / STREAM_FPS);
     while !shared.stop.load(Ordering::SeqCst) {
         expire_controller(&shared);
-        if shared.viewers.load(Ordering::SeqCst) == 0 {
+        if shared.viewers.load(Ordering::SeqCst) == 0 && !shared.link_active.load(Ordering::SeqCst) {
             let slot = shared.frame.lock().unwrap();
             let _ = shared.frame_cv.wait_timeout(slot, Duration::from_millis(100)).unwrap();
             continue;
@@ -417,8 +500,22 @@ fn capture_loop(
                 slot.seq += 1;
                 slot.jpeg = Arc::new(jpeg);
                 slot.rect = rect;
+                let newest = Arc::clone(&slot.jpeg);
                 drop(slot);
                 shared.frame_cv.notify_all();
+                // Native in-app stream: "LC1" + JPEG. try_send on the
+                // capacity-1 channel drops this frame if the socket writer is
+                // still busy, guaranteeing the phone always gets the newest
+                // frame with at most one queued — no growing latency.
+                if shared.link_active.load(Ordering::SeqCst) {
+                    let tx = shared.link_frames.lock().unwrap().clone();
+                    if let Some(tx) = tx {
+                        let mut body = Vec::with_capacity(3 + newest.len());
+                        body.extend_from_slice(b"LC1");
+                        body.extend_from_slice(&newest);
+                        let _ = tx.try_send(tokio_tungstenite::tungstenite::Message::Binary(body.into()));
+                    }
+                }
             }
             Err(e) => {
                 shared.capture_ok.store(false, Ordering::SeqCst);

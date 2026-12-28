@@ -4,6 +4,17 @@
     "tagline": "هاتفك، على سطح مكتبك"
   },
   "phone": {
+    "pc_remote_title": "Control computer",
+    "pc_remote_done": "Done",
+    "pc_remote_touch": "Touch",
+    "pc_remote_trackpad": "Trackpad",
+    "pc_remote_live": "Controlling computer",
+    "pc_remote_stopped": "Remote stopped",
+    "pc_remote_failed": "Could not start remote control",
+    "pc_remote_disconnected": "Computer not connected",
+    "pc_remote_connecting": "Connecting to computer…",
+    "pc_remote_type_hint": "Type to computer",
+    "pc_remote_send": "Send",
     "status_not_running": "غير قيد التشغيل",
     "status_waiting": "يعمل — في انتظار سطح المكتب",
     "status_subtitle_waiting": "يجب أن يظهر هذا الهاتف الآن في تطبيق سطح المكتب. اربطه من هناك.",

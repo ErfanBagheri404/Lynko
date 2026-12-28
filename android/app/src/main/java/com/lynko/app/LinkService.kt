@@ -119,6 +119,10 @@ class LinkService : Service() {
      * interleaves the writes, corrupting the frame stream (client drops). */
     private val sendLock = Any()
 
+    /** The currently linked desktop socket. Native phone→PC control sends
+     *  input and start/stop requests over this already-authenticated link. */
+    @Volatile private var desktopConn: WebSocket? = null
+
     /** Send backpressure: if the WS layer is holding more than this many
      * unsent bytes, drop the frame instead of queueing it. Java-WebSocket
      * queues unbounded by default; over Wi-Fi, full-res frames at 15 fps
@@ -802,6 +806,7 @@ class LinkService : Service() {
     inner class LinkServer(port: Int) : WebSocketServer(InetSocketAddress(port)) {
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
                     Log.i(TAG, "desktop connected: ${handshake.resourceDescriptor} srv=${System.identityHashCode(this)} inst=${System.identityHashCode(this@LinkService)}")
+                    desktopConn = conn
                     // A good dial means 7913 is healthy again: clear the rebind budget
                     // so one bad spell (VPN flap, doze) can't latch the listener dead
                     // for the rest of the process life ("7913 stays down" black mirror).
@@ -835,8 +840,12 @@ class LinkService : Service() {
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String?, remote: Boolean) {
             Log.i(TAG, "desktop disconnected")
+            if (desktopConn === conn) desktopConn = null
             connectedClients = (connectedClients - 1).coerceAtLeast(0)
-            if (connectedClients == 0) { PhoneState.setLink(false); PhoneState.broadcaster = null }
+            if (connectedClients == 0) {
+                PhoneState.setLink(false); PhoneState.broadcaster = null
+                PcRemoteSession.onStopped()
+            }
             LinkNotifier.broadcaster.set(null)
             // "Do not disturb" is a per-session mirror setting: a dead link
             // must not leave the phone silently swallowing notifications for
@@ -873,6 +882,12 @@ class LinkService : Service() {
             // file chunks from desktop: LF1 magic
             if (message.remaining() > 3) {
                 val magic = ByteArray(3).also { message.get(it) }.decodeToString()
+                if (magic == "LC1") {
+                    // Native phone→PC viewer frame: JPEG bytes follow the magic.
+                    val frame = ByteArray(message.remaining()).also { message.get(it) }
+                    PcRemoteSession.onFrame(frame)
+                    return
+                }
                 if (magic == "LF1") {
                     val idLen = message.get().toInt()
                     val idBytes = ByteArray(idLen).also { message.get(it) }
@@ -903,6 +918,13 @@ class LinkService : Service() {
 
     private fun handleCommand(t: String, d: Any?, conn: WebSocket) {
         when (t) {
+            // Native phone→PC remote acknowledgements from the desktop.
+            "pc_remote_started" -> { PcRemoteSession.onStarted(); return }
+            "pc_remote_stopped" -> { PcRemoteSession.onStopped(); return }
+            "pc_remote_error", "pc_remote_input_error" -> {
+                PcRemoteSession.onError((d as? JSONObject)?.optString("msg").orEmpty())
+                return
+            }
             // Desktop identity for the share-sheet peer picker. The phone
             // otherwise only has the socket's IP address to show.
             "hello" -> {
@@ -1176,6 +1198,21 @@ class LinkService : Service() {
     /** Every open socket, not one: a second desktop must also see a live call. */
     private fun broadcastEvent(type: String, payload: JSONObject) {
         linkServer?.connections?.toList()?.forEach { sendEvent(it, type, payload) }
+    }
+
+    /** Send a JSON command/event to the linked desktop. Used by the native
+     *  phone→PC remote view. Returns false when no live desktop link exists. */
+    fun sendToDesktop(type: String, payload: JSONObject): Boolean {
+        val conn = desktopConn ?: return false
+        if (!conn.isOpen) return false
+        return try {
+            val text = JSONObject().put("t", type).put("d", payload).toString()
+            synchronized(sendLock) { conn.send(text) }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "sendToDesktop failed: ${e.message}")
+            false
+        }
     }
 
     private fun sendEvent(conn: WebSocket, type: String, payload: JSONObject) {

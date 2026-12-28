@@ -96,6 +96,17 @@
             android:taskAffinity=""
             android:theme="@style/Theme.Lynko" />
 
+        <!-- Native phone→PC remote viewer (frames + input over the WS link). -->
+        <activity
+            android:name=".RemotePcActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Lynko" />
+
         <!-- Input injection without root: AccessibilityService with gesture dispatch -->
         <service
             android:name=".LynkoAccessibilityService"

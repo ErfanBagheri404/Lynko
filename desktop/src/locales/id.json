@@ -4,6 +4,17 @@
     "tagline": "ponsel kamu, di desktop kamu"
   },
   "phone": {
+    "pc_remote_title": "Control computer",
+    "pc_remote_done": "Done",
+    "pc_remote_touch": "Touch",
+    "pc_remote_trackpad": "Trackpad",
+    "pc_remote_live": "Controlling computer",
+    "pc_remote_stopped": "Remote stopped",
+    "pc_remote_failed": "Could not start remote control",
+    "pc_remote_disconnected": "Computer not connected",
+    "pc_remote_connecting": "Connecting to computer…",
+    "pc_remote_type_hint": "Type to computer",
+    "pc_remote_send": "Send",
     "status_not_running": "Tidak berjalan",
     "status_waiting": "Aktif — menunggu desktop kamu",
     "status_subtitle_waiting": "Aplikasi desktop seharusnya sudah mencantumkan ponsel ini. Pasangkan dari sana.",

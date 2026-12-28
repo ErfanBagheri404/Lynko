@@ -36,6 +36,8 @@ class ShareTabView(context: Context) : LinearLayout(context) {
     var onCancel: (() -> Unit)? = null
     var onSend: (() -> Unit)? = null
     var onOpenFolder: (() -> Unit)? = null
+    /** Native phone→PC remote viewer entry (Share tab). */
+    var onControlPc: (() -> Unit)? = null
 
     /** Files staged for send, not yet handed to ShareSender. */
     private val staged = mutableListOf<Pair<Uri, String>>()
@@ -69,6 +71,7 @@ class ShareTabView(context: Context) : LinearLayout(context) {
     // --- built views, refilled by render() ---
     private val visualId = TextView(context)
     private val receiveBtn = Button(context)
+    private val pcRemoteBtn = Button(context)
     private val selectionCard = LinearLayout(context)
     private val infoBox = LinearLayout(context)
     private val pickerRow = LinearLayout(context)
@@ -184,6 +187,21 @@ class ShareTabView(context: Context) : LinearLayout(context) {
         receiveBtn.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(48))
         receiveBtn.setOnClickListener { Haptics.tap(it); onReceive?.invoke() }
         add(this, receiveBtn)
+        // Native remote control: streams the PC screen over the paired link
+        // and sends touch/mouse/keyboard back — no browser or QR needed.
+        pcRemoteBtn.typeface = uiBold
+        pcRemoteBtn.textSize = 15f
+        pcRemoteBtn.setTextColor(amber)
+        pcRemoteBtn.background = ResourcesCompat.getDrawable(resources, R.drawable.btn_outline, null)
+        pcRemoteBtn.stateListAnimator = null
+        pcRemoteBtn.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(48)).apply {
+            topMargin = dp(10)
+        }
+        pcRemoteBtn.setOnClickListener {
+            Haptics.tap(it)
+            onControlPc?.invoke()
+        }
+        add(this, pcRemoteBtn)
         infoBox.orientation = VERTICAL
         add(this, infoBox, top = dp(4))
         hairline(dp(12), dp(0))
@@ -243,6 +261,9 @@ class ShareTabView(context: Context) : LinearLayout(context) {
         receiveBtn.text = Loc.t("phone", if (LinkService.running) "general_on" else "share_enable")
         receiveBtn.isEnabled = !LinkService.running
         receiveBtn.alpha = if (LinkService.running) 0.6f else 1f
+        pcRemoteBtn.text = Loc.t("phone", "pc_remote_title")
+        pcRemoteBtn.isEnabled = PhoneState.link
+        pcRemoteBtn.alpha = if (PhoneState.link) 1f else 0.42f
 
         infoBox.removeAllViews()
         // No alias row here: the big header above already IS the device name,

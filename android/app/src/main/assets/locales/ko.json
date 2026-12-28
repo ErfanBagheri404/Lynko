@@ -4,6 +4,17 @@
     "tagline": "휴대폰을 데스크톱에서."
   },
   "phone": {
+    "pc_remote_title": "Control computer",
+    "pc_remote_done": "Done",
+    "pc_remote_touch": "Touch",
+    "pc_remote_trackpad": "Trackpad",
+    "pc_remote_live": "Controlling computer",
+    "pc_remote_stopped": "Remote stopped",
+    "pc_remote_failed": "Could not start remote control",
+    "pc_remote_disconnected": "Computer not connected",
+    "pc_remote_connecting": "Connecting to computer…",
+    "pc_remote_type_hint": "Type to computer",
+    "pc_remote_send": "Send",
     "status_not_running": "중지됨",
     "status_waiting": "활성 — 데스크톱을 기다리는 중",
     "status_subtitle_waiting": "데스크톱 앱에 이 휴대폰이 표시됩니다. 거기서 페어링하세요.",
