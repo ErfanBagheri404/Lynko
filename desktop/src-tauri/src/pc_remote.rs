@@ -51,11 +51,20 @@ struct Rect {
     h: i32,
 }
 
+/// Which controller currently owns input injection. Link clients and browser
+/// clients live in different id spaces so a page can never claim the phone's
+/// controller slot by repeating its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InputOwner {
+    Link(String),
+    Browser(String),
+}
+
 struct InputState {
     enigo: Option<Enigo>,
     /// Input is accepted from one browser tab at a time. A second controller
     /// cannot interleave presses between this controller's down/up or keys.
-    owner: Option<String>,
+    owner: Option<InputOwner>,
     last_seen: Instant,
     /// Physical (injected) button state, released on expiry or server stop.
     held: [bool; 3],
@@ -73,6 +82,12 @@ const INPUT_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const INPUT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_QUEUED_REQUESTS: usize = 128;
 
+/// Frame sink owner: only one party may view the stream at a time so two
+/// consumers cannot race each other with the same token.
+const FRAME_OWNER_NONE: usize = 0;
+const FRAME_OWNER_BROWSER: usize = 1;
+const FRAME_OWNER_LINK: usize = 2;
+
 struct Shared {
     token: String,
     stop: AtomicBool,
@@ -89,6 +104,9 @@ struct Shared {
     /// a busy writer drops stale frames instead of growing a lag queue.
     link_frames: Mutex<Option<tokio::sync::mpsc::Sender<tokio_tungstenite::tungstenite::Message>>>,
     link_active: AtomicBool,
+    /// Who currently owns the stream: 0 none, 1 browser, 2 native link. The
+    /// native viewer and the browser page must not both consume frames.
+    frame_owner: AtomicUsize,
     pending_requests: AtomicUsize,
     input: Mutex<InputState>,
 }
@@ -121,6 +139,10 @@ impl RemoteState {
             let active = tx.is_some();
             *r.shared.link_frames.lock().unwrap() = tx;
             r.shared.link_active.store(active, Ordering::SeqCst);
+            r.shared.frame_owner.store(
+                if active { FRAME_OWNER_LINK } else { FRAME_OWNER_NONE },
+                Ordering::SeqCst,
+            );
             if active {
                 r.shared.frame_cv.notify_all();
             }
@@ -295,6 +317,7 @@ fn start_in(
         viewers: AtomicUsize::new(0),
         link_frames: Mutex::new(None),
         link_active: AtomicBool::new(false),
+        frame_owner: AtomicUsize::new(FRAME_OWNER_NONE),
         pending_requests: AtomicUsize::new(0),
         input: Mutex::new(InputState::new()),
     });
@@ -434,11 +457,13 @@ pub fn start_for_link(app: &tauri::AppHandle, frame_tx: tokio::sync::mpsc::Sende
     let state = app.state::<RemoteState>();
     let info = start_in(&state.running, state.input_enabled.load(Ordering::SeqCst), capture_one)?;
     state.attach_link(Some(frame_tx));
+    notify_phone(app, "pc_remote_started", serde_json::json!({ "port": info.port, "url": info.url }));
     Ok(info)
 }
 
 pub fn stop_for_app(app: &tauri::AppHandle) {
     stop_in(&app.state::<RemoteState>().running);
+    notify_phone(app, "pc_remote_stopped", serde_json::json!({}));
 }
 
 /// Detach the link sink on disconnect. Returns true when a native session was
@@ -449,19 +474,22 @@ pub fn detach_link_for_app(app: &tauri::AppHandle) -> bool {
     if let Some(r) = guard.as_ref() {
         if r.shared.link_active.swap(false, Ordering::SeqCst) {
             *r.shared.link_frames.lock().unwrap() = None;
+            r.shared.frame_owner.store(FRAME_OWNER_NONE, Ordering::SeqCst);
             return true;
         }
     }
     false
 }
 
-/// Apply one native input action arriving on the link. Ownership is fixed to
-/// the link client, so the HTTP page cannot steal an in-progress drag.
-pub fn input_for_app(app: &tauri::AppHandle, body: &str) -> Result<(), String> {
+/// Apply one native input action arriving on the link. Ownership is per link
+/// client, so neither the HTTP page nor another connected desktop can steal an
+/// in-progress drag.
+pub fn input_for_app(app: &tauri::AppHandle, sender: Option<&str>, body: &str) -> Result<(), String> {
     let state = app.state::<RemoteState>();
     let guard = state.running.lock().unwrap();
     let r = guard.as_ref().ok_or("Remote is not running")?;
-    apply_input(&r.shared, "phone", body).map_err(|e| match e {
+    let owner = InputOwner::Link(sender.unwrap_or("native").to_string());
+    apply_input(&r.shared, owner, body).map_err(|e| match e {
         InputError::Conflict => "Another controller is active".to_string(),
         InputError::Bad(msg) => msg,
     })
@@ -673,14 +701,28 @@ fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream) {
             let body: &[u8] = if shared.capture_ok.load(Ordering::SeqCst) { b"ok" } else { b"stale" };
             let _ = respond(&mut stream, 200, "OK", "text/plain; charset=utf-8", body);
         }
-        ("GET", "/stream") => stream_frames(shared, stream),
+        ("GET", "/stream") => {
+            // The native in-app viewer owns the frames while it is attached;
+            // a page (another tab or stale browser session) must not race it.
+            if shared.frame_owner.load(Ordering::SeqCst) == FRAME_OWNER_LINK {
+                let _ = respond(
+                    &mut stream,
+                    409,
+                    "Conflict",
+                    "text/plain; charset=utf-8",
+                    b"Native remote view is active",
+                );
+            } else {
+                stream_frames(shared, stream);
+            }
+        }
         ("POST", "/input") => {
             let Ok(body) = String::from_utf8(req.body) else {
                 let _ = respond(&mut stream, 400, "Bad Request", "text/plain; charset=utf-8", b"Input must be short UTF-8 JSON");
                 return;
             };
             let client = query_param(&url, "c").unwrap_or_else(|| "legacy".into());
-            match apply_input(&shared, &client, &body) {
+            match apply_input(&shared, InputOwner::Browser(client), &body) {
                 Ok(()) => {
                     let _ = respond(&mut stream, 200, "OK", "application/json", b"{\"ok\":true}");
                 }
@@ -710,12 +752,27 @@ fn handle_connection(shared: Arc<Shared>, mut stream: TcpStream) {
 /// Multipart MJPEG stream using this TCP connection's write timeout. The
 /// viewer count drops on every return path, including a dead client.
 fn stream_frames(shared: Arc<Shared>, mut stream: TcpStream) {
+    // handle_connection already rejected this browser viewer when the native
+    // link owns the stream (409). Store only if a link did not attach in the
+    // meantime; the loop below exits as soon as the link takes over anyway.
+    let _ = shared.frame_owner.compare_exchange(
+        FRAME_OWNER_NONE,
+        FRAME_OWNER_BROWSER,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
     shared.viewers.fetch_add(1, Ordering::SeqCst);
     shared.frame_cv.notify_all();
     struct Viewer(Arc<Shared>);
     impl Drop for Viewer {
         fn drop(&mut self) {
             self.0.viewers.fetch_sub(1, Ordering::SeqCst);
+            let _ = self.0.frame_owner.compare_exchange(
+                FRAME_OWNER_BROWSER,
+                FRAME_OWNER_NONE,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
         }
     }
     let _viewer = Viewer(Arc::clone(&shared));
@@ -724,7 +781,9 @@ fn stream_frames(shared: Arc<Shared>, mut stream: TcpStream) {
         return;
     }
     let mut last_seq = 0u64;
-    while !shared.stop.load(Ordering::SeqCst) {
+    while !shared.stop.load(Ordering::SeqCst)
+        && shared.frame_owner.load(Ordering::SeqCst) != FRAME_OWNER_LINK
+    {
         let jpeg = {
             let mut slot = shared.frame.lock().unwrap();
             loop {
@@ -900,7 +959,7 @@ impl From<&str> for InputError {
     }
 }
 
-fn apply_input(shared: &Shared, client: &str, body: &str) -> Result<(), InputError> {
+fn apply_input(shared: &Shared, owner: InputOwner, body: &str) -> Result<(), InputError> {
     let action: InputAction = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let mut guard = shared.input.lock().unwrap();
     if shared.stop.load(Ordering::SeqCst) {
@@ -910,7 +969,7 @@ fn apply_input(shared: &Shared, client: &str, body: &str) -> Result<(), InputErr
         return Err("Desktop input is turned off in Settings".into());
     }
     let now = Instant::now();
-    if guard.owner.as_deref() != Some(client) {
+    if guard.owner.as_ref() != Some(&owner) {
         if guard.owner.is_some() {
             if now.duration_since(guard.last_seen) <= CONTROLLER_TIMEOUT {
                 return Err(InputError::Conflict);
@@ -923,7 +982,7 @@ fn apply_input(shared: &Shared, client: &str, body: &str) -> Result<(), InputErr
             }
             guard.owner = None;
         }
-        guard.owner = Some(client.to_string());
+        guard.owner = Some(owner);
     }
     guard.last_seen = now;
     if guard.enigo.is_none() {

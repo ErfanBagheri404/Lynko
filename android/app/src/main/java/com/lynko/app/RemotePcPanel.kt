@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
@@ -51,10 +52,16 @@ class RemotePcPanel(
     private var sessionActive = false
     private var everStarted = false
     private var destroyed = false
+    /// Stop was sent; listeners stay up until the desktop confirms (or 3 s).
+    private var stopPending = false
+    /// Session is active but frames stopped flowing (PC asleep, network blip).
+    private var framesStale = false
+    private var lastFrameAt = 0L
 
     private val frameListener: (ByteArray) -> Unit
     private val stateListener: (String, String) -> Unit
     private val linkWatch: Runnable
+    private lateinit var stopTimeout: Runnable
 
     init {
         orientation = VERTICAL
@@ -153,6 +160,16 @@ class RemotePcPanel(
 
         frameListener = remoteFrame@{ bytes ->
         if (!listening) return@remoteFrame
+        lastFrameAt = SystemClock.elapsedRealtime()
+        if (framesStale) {
+            framesStale = false
+            handler.post {
+                if (!destroyed && listening && sessionActive) {
+                    status.text = Loc.t("phone", "pc_remote_live")
+                    status.setTextColor(ACCENT)
+                }
+            }
+        }
         if (!decoding.compareAndSet(false, true)) return@remoteFrame
         decoder.execute {
             val bmp = try {
@@ -183,15 +200,23 @@ class RemotePcPanel(
                     sessionRequested = true
                     sessionActive = true
                     everStarted = true
+                    stopPending = false
+                    framesStale = false
+                    lastFrameAt = SystemClock.elapsedRealtime()
                     status.text = Loc.t("phone", "pc_remote_live")
                     status.setTextColor(ACCENT)
                 }
                 "stopped" -> {
+                    stopPending = false
                     endListeningLocally()
                     status.text = Loc.t("phone", "pc_remote_stopped")
                     status.setTextColor(DIM)
                 }
                 "error" -> {
+                    // Errors for a session we already asked to stop (an input
+                    // action raced the stop) must not overwrite "stopped" or
+                    // end the wait for the desktop's confirmation.
+                    if (stopPending) return@post
                     // A start failure leaves no running session; an input error
                     // (e.g. input disabled on the PC) must not make Stop skip the
                     // stop request for a server that is still alive.
@@ -210,9 +235,26 @@ class RemotePcPanel(
                 onLinkLost()
                 return
             }
+            // Frames are the liveness signal: a running session with a silent
+            // stream (PC suspended, Wi-Fi blip) must not keep claiming "Live".
+            if (sessionActive && !framesStale &&
+                SystemClock.elapsedRealtime() - lastFrameAt > 3000) {
+                framesStale = true
+                status.text = Loc.t("phone", "pc_remote_disconnected")
+                status.setTextColor(DANGER)
+            }
             handler.postDelayed(this, 1000)
         }
     }
+
+        stopTimeout = Runnable {
+            if (listening && stopPending) {
+                stopPending = false
+                endListeningLocally()
+                status.text = Loc.t("phone", "pc_remote_stopped")
+                status.setTextColor(DIM)
+            }
+        }
 
         updateModeLabel()
     }
@@ -229,6 +271,9 @@ class RemotePcPanel(
         sessionRequested = false
         sessionActive = false
         everStarted = false
+        stopPending = false
+        framesStale = false
+        lastFrameAt = 0L
         remoteView.clearFrame()
         PcRemoteSession.setListeners(frameListener, stateListener)
         status.text = Loc.t("phone", "pc_remote_connecting")
@@ -251,12 +296,21 @@ class RemotePcPanel(
         input.clearFocus()
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
             ?.hideSoftInputFromWindow(input.windowToken, 0)
-        if (!listening) return
-        if (PhoneState.link) {
+        if (!listening || stopPending) return
+        if (PhoneState.link && (sessionRequested || sessionActive)) {
             // Release any button held by the view before the socket goes.
             remoteView.releaseForFinish()
-            if (sessionRequested || sessionActive) {
-                LinkService.instance?.sendToDesktop("pc_remote_stop", JSONObject())
+            sessionActive = false
+            if (LinkService.instance?.sendToDesktop("pc_remote_stop", JSONObject()) == true) {
+                // Keep listeners until the desktop confirms: leaving now would
+                // leave the PC capturing until it times out, and late replies
+                // for the dying session must not land as errors in a new one.
+                stopPending = true
+                status.text = Loc.t("phone", "pc_remote_stopped")
+                status.setTextColor(DIM)
+                handler.removeCallbacks(stopTimeout)
+                handler.postDelayed(stopTimeout, 3000)
+                return
             }
         }
         endListeningLocally()
@@ -299,10 +353,13 @@ class RemotePcPanel(
     /** Drop listeners/frames/timers without sending pc_remote_stop. */
     private fun endListeningLocally() {
         handler.removeCallbacks(linkWatch)
+        handler.removeCallbacks(stopTimeout)
         listening = false
         sessionRequested = false
         sessionActive = false
         everStarted = false
+        stopPending = false
+        framesStale = false
         PcRemoteSession.clearListeners()
         remoteView.clearFrame()
     }

@@ -549,21 +549,41 @@ async fn run_link(
         let alive_w = alive.clone();
         tokio::spawn(async move {
             'writer: while alive_w.load(Ordering::SeqCst) {
-                // Drain the capacity-1 frame slot first so a fresh frame never
-                // waits behind control traffic. try_recv avoids needing tokio's
-                // `macros` feature for select!.
-                let mut sent_frame = false;
-                loop {
-                    match frame_rx.try_recv() {
+                // Round-robin control messages and the capacity-1 frame slot.
+                // Draining all control first let a steady control stream (touch
+                // move events) starve video completely; alternating keeps both
+                // moving. try_recv avoids needing tokio's `macros` feature for
+                // select!.
+                let mut did_work = false;
+                'round: for _ in 0..8 {
+                    match rx.try_recv() {
                         Ok(msg) => {
-                            sent_frame = true;
+                            did_work = true;
                             if ws_sink.send(msg).await.is_err() { break 'writer; }
                         }
-                        Err(tokio_mpsc::error::TryRecvError::Empty) => break,
+                        Err(tokio_mpsc::error::TryRecvError::Empty) => {
+                            match frame_rx.try_recv() {
+                                Ok(msg) => {
+                                    did_work = true;
+                                    if ws_sink.send(msg).await.is_err() { break 'writer; }
+                                }
+                                Err(tokio_mpsc::error::TryRecvError::Disconnected) => break 'round,
+                                Err(tokio_mpsc::error::TryRecvError::Empty) => break 'round,
+                            }
+                            continue 'round;
+                        }
                         Err(tokio_mpsc::error::TryRecvError::Disconnected) => break 'writer,
                     }
+                    match frame_rx.try_recv() {
+                        Ok(msg) => {
+                            did_work = true;
+                            if ws_sink.send(msg).await.is_err() { break 'writer; }
+                        }
+                        Err(tokio_mpsc::error::TryRecvError::Empty) => {}
+                        Err(tokio_mpsc::error::TryRecvError::Disconnected) => {}
+                    }
                 }
-                if sent_frame { continue; }
+                if did_work { continue; }
                 match tokio::time::timeout(Duration::from_millis(60), rx.recv()).await {
                     Ok(Some(msg)) => { if ws_sink.send(msg).await.is_err() { break; } }
                     Ok(None) => break,
@@ -621,7 +641,7 @@ async fn run_link(
                             continue;
                         }
                         if t == "pc_remote_input" {
-                            if let Err(e) = pc_remote::input_for_app(&app, &v["d"].to_string()) {
+                            if let Err(e) = pc_remote::input_for_app(&app, None, &v["d"].to_string()) {
                                 let msg = serde_json::json!({ "t": "pc_remote_input_error", "d": { "msg": e } }).to_string();
                                 let _ = _tx.try_send(Message::text(msg));
                             }
@@ -680,7 +700,16 @@ async fn run_link(
     share_receive::clear(gen);
     // A native remote session must not outlive the socket it streams to;
     // detach first, and only stop the server if this link was using it.
-    if pc_remote::detach_link_for_app(&app) {
+    // A superseded link's reader finishing late must not tear down the
+    // session attached to the newer link that replaced it.
+    let still_current = {
+        let st = app.state::<LynkoState>();
+        let link = st.link.lock().unwrap();
+        link.as_ref()
+            .map(|l| l.alive.load(Ordering::SeqCst) && l.tx.same_channel(&_tx))
+            .unwrap_or(false)
+    };
+    if still_current && pc_remote::detach_link_for_app(&app) {
         pc_remote::stop_for_app(&app);
     }
     alive.store(false, Ordering::SeqCst);

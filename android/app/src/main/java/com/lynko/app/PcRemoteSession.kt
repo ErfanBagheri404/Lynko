@@ -24,6 +24,10 @@ object PcRemoteSession {
     fun clearListeners() {
         frameListener.set(null)
         stateListener.set(null)
+        // No listener left means no session to feed: a stale `active` from a
+        // stop that never got its desktop reply would let old frames leak into
+        // the next session before it is acknowledged.
+        active = false
     }
 
     /** Called on the link thread when the desktop acknowledges start. */

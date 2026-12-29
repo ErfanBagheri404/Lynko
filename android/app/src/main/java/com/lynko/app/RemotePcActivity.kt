@@ -144,6 +144,10 @@ class PcRemoteView(context: Context) : View(context) {
     private var dragging = false
     private var twoFinger = false
     private var twoFingerMoved = false
+    /// A left-button press (touch-mode drag or trackpad long-press drag) began
+    /// during this gesture. A second finger lifting must not turn it into a
+    /// right click.
+    private var hadDrag = false
     private var scrollAccX = 0f
     private var scrollAccY = 0f
     private var lastMoveSent = 0L
@@ -155,6 +159,7 @@ class PcRemoteView(context: Context) : View(context) {
     private val longPress = Runnable {
         if (!dragging && !moved && !twoFinger && activePointerId != MotionEvent.INVALID_POINTER_ID && modeTrackpad) {
             dragging = true
+            hadDrag = true
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             sendAction(JSONObject().put("type", "down").put("x", cursorNx.toDouble()).put("y", cursorNy.toDouble()).put("button", "left"))
         }
@@ -258,6 +263,21 @@ class PcRemoteView(context: Context) : View(context) {
         }
     }
 
+    /**
+     * Deliver a queued pointer position immediately. Cancelling a pending move
+     * on release without this loses the tail of a drag: the PC sees the up at
+     * the last throttled position instead of where the finger stopped.
+     * Returns true when a pending move was sent.
+     */
+    private fun flushPendingMove(): Boolean {
+        val r = pendingMove ?: return false
+        removeCallbacks(r)
+        pendingMove = null
+        lastMoveSent = SystemClock.uptimeMillis()
+        sendMove()
+        return true
+    }
+
     private fun sendMove() {
         sendAction(JSONObject().put("type", "move_to").put("x", cursorNx.toDouble()).put("y", cursorNy.toDouble()))
         invalidate()
@@ -279,6 +299,7 @@ class PcRemoteView(context: Context) : View(context) {
                 lastY = downY
                 moved = false
                 dragging = false
+                hadDrag = false
                 twoFinger = false
                 twoFingerMoved = false
                 scrollAccX = 0f
@@ -293,6 +314,7 @@ class PcRemoteView(context: Context) : View(context) {
                     cursorNx = nx
                     cursorNy = ny
                     dragging = true
+                    hadDrag = true
                     invalidate()
                     sendAction(JSONObject().put("type", "down").put("x", nx.toDouble()).put("y", ny.toDouble()).put("button", "left"))
                 }
@@ -302,6 +324,7 @@ class PcRemoteView(context: Context) : View(context) {
                     removeCallbacks(longPress)
                     if (dragging) {
                         dragging = false
+                        if (modeTrackpad) flushPendingMove()
                         sendAction(JSONObject().put("type", "up").put("button", "left"))
                     }
                     twoFinger = true
@@ -373,9 +396,12 @@ class PcRemoteView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 // A quick stationary two-finger tap is a right click, matching
-                // the browser remote. Once the fingers scroll or drag, never click.
-                if (twoFinger && !twoFingerMoved && SystemClock.uptimeMillis() - downAt < 300) {
-                    sendMove()
+                // the browser remote. Once the fingers scroll or drag (including
+                // a left-button drag that the second finger interrupted), never
+                // click.
+                if (twoFinger && !twoFingerMoved && !hadDrag &&
+                    SystemClock.uptimeMillis() - downAt < 300) {
+                    if (!flushPendingMove()) sendMove()
                     sendAction(JSONObject().put("type", "click").put("button", "right"))
                 }
                 // Drop back to the remaining finger without synthesizing a click.
@@ -392,17 +418,25 @@ class PcRemoteView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
-                pendingMove?.let { removeCallbacks(it); pendingMove = null }
                 if (modeTrackpad) {
                     if (dragging) {
                         dragging = false
+                        // Flush before up so the release lands where the finger
+                        // actually stopped, not at the last throttled move.
+                        flushPendingMove()
                         sendAction(JSONObject().put("type", "up").put("button", "left"))
                     } else if (!moved && !twoFinger && SystemClock.uptimeMillis() - downAt < 300) {
                         // Ensure the pointer sits at the cursor before clicking.
+                        pendingMove?.let { removeCallbacks(it) }
+                        pendingMove = null
                         sendMove()
                         sendAction(JSONObject().put("type", "click").put("button", "left"))
+                    } else {
+                        flushPendingMove()
                     }
                 } else {
+                    pendingMove?.let { removeCallbacks(it) }
+                    pendingMove = null
                     dragging = false
                     sendAction(JSONObject().put("type", "up").put("button", "left"))
                 }
@@ -412,10 +446,16 @@ class PcRemoteView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
-                pendingMove?.let { removeCallbacks(it); pendingMove = null }
                 if (dragging) {
                     dragging = false
+                    if (modeTrackpad) flushPendingMove() else {
+                        pendingMove?.let { removeCallbacks(it) }
+                        pendingMove = null
+                    }
                     sendAction(JSONObject().put("type", "up").put("button", "left"))
+                } else {
+                    pendingMove?.let { removeCallbacks(it) }
+                    pendingMove = null
                 }
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 twoFinger = false
