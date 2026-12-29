@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Lang, LANGS, t as tr, isRTL } from "./locales";
 import type { Capabilities } from './lynx-types';
 import {
@@ -216,6 +216,11 @@ export default function App() {
   const [appVer, setAppVer] = useState("");
   useEffect(() => { api.invoke<string>("app_version").then(setAppVer).catch(() => {}); }, []);
   const {prefs, updatePrefs} = usePreferences();
+  // The reverse PC remote injects input on Rust's side; mirror the desktop
+  // Input preference so turning it off also disables an already-running remote.
+  useEffect(() => {
+    void api.invoke("pc_remote_set_input", { enabled: prefs.input }).catch(() => {});
+  }, [prefs.input]);
   const prefsLangRef = useRef(lang);
   prefsLangRef.current = lang;
   // Global hotkeys live in Rust (OS-level, so they work backgrounded). The
@@ -528,10 +533,11 @@ export default function App() {
   /* Copy-code: the Tauri clipboard command is the reliable writer under
      WebView2; navigator.clipboard is the browser-dev fallback. */
   const copyText = useCallback(async (text: string) => {
-    try { await api.invoke("set_pc_clipboard", { text }); }
-    catch { try { await navigator.clipboard.writeText(text); } catch { /* no clipboard */ } }
-    toast(extra(prefsLangRef.current, "copied"), "ok");
-  }, [toast]);
+    try { await api.invoke("set_pc_clipboard", { text }); return; }
+    catch { /* fall through to the WebView clipboard */ }
+    try { await navigator.clipboard.writeText(text); }
+    catch { throw new Error("Clipboard unavailable"); }
+  }, []);
 
   /* Dismiss-sync: drop the card here AND tell the phone to cancel that
      notification when the link is up. No `notif_dismiss` command exists in
@@ -574,7 +580,11 @@ export default function App() {
           <div key={t.id} className={`toast toast-${t.kind}`}>
             {t.kind === "ok" ? "✓" : t.kind === "err" ? "✕" : "●"} {t.msg}
             {t.code && (
-              <button className="toast-copy" onClick={() => void copyText(t.code!)}>{extra(lang, "copyCode")}</button>
+              <button className="toast-copy" onClick={() => {
+                void copyText(t.code!)
+                  .then(() => toast(extra(lang, "copied"), "ok"))
+                  .catch((e) => toast(String(e), "err"));
+              }}>{extra(lang, "copyCode")}</button>
             )}
           </div>
         ))}
@@ -1694,7 +1704,11 @@ function NotificationsView(props: ShellProps) {
               <p className="note-body">{n.body}</p>
               <div className="note-acts">
                 {otp && (
-                  <button className="btn sm ghost" onClick={() => void props.copyText(otp)}>
+                  <button className="btn sm ghost" onClick={() => {
+                    void props.copyText(otp)
+                      .then(() => props.toast(extra(lang, "copied"), "ok"))
+                      .catch((e) => props.toast(String(e), "err"));
+                  }}>
                     {extra(lang, "copyCode")} <span className="otp-code">{otp}</span>
                   </button>
                 )}
@@ -1801,6 +1815,7 @@ function SettingsView(props: ShellProps) {
           Persisted under lynko-caps-<device-id>; a future track consults it. */}
       <DeviceCapsCard lang={lang} devices={props.devices} />
       </SetGroup>
+      <PcRemoteSection lang={lang} toast={props.toast} copyText={props.copyText} />
       <SetGroup title={T("sec_notifications")}>
         <div className="card">
           <SetRow title={T("desktop_notifs")} desc={T("desktop_notifs_desc")} on={toasts} onToggle={() => toggleToasts(!toasts)} />
@@ -1831,6 +1846,132 @@ function SettingsView(props: ShellProps) {
         </div>
       </SetGroup>
     </div>
+  );
+}
+
+/* Reverse remote (issue #43): the PC is the host and a phone browser is the
+   viewer/controller. Starting binds a random-token LAN server in Rust; this
+   panel only owns the link + QR display. The native Android client comes
+   later, so the QR intentionally points at a plain http URL. */
+interface PcRemoteInfo { url: string; port: number }
+interface PcRemoteUi { info: PcRemoteInfo | null; busy: boolean; error: string }
+
+let pcRemoteUi: PcRemoteUi = { info: null, busy: false, error: "" };
+let pcRemoteAction: Promise<void> | null = null;
+const pcRemoteSubscribers = new Set<() => void>();
+
+function getPcRemoteSnapshot() { return pcRemoteUi; }
+function subscribePcRemote(listener: () => void) {
+  pcRemoteSubscribers.add(listener);
+  return () => { pcRemoteSubscribers.delete(listener); };
+}
+function setPcRemote(patch: Partial<PcRemoteUi>) {
+  pcRemoteUi = { ...pcRemoteUi, ...patch };
+  for (const listener of Array.from(pcRemoteSubscribers)) listener();
+}
+
+/* Start/Stop must outlive the Settings panel: switching views unmounts this
+   component, but the Rust server can still be capturing or binding. Keeping
+   the UI state and in-flight promise at module scope means a remount reads the
+   same result and a second click cannot race the first. */
+async function refreshPcRemote() {
+  if (pcRemoteAction) return;
+  try {
+    const info = await api.invoke<PcRemoteInfo | null>("pc_remote_status");
+    if (!pcRemoteAction) setPcRemote({ info: info ?? null });
+  } catch { /* backend unavailable in browser dev */ }
+}
+
+function runPcRemoteAction(kind: "start" | "stop"): Promise<void> {
+  if (pcRemoteAction) return pcRemoteAction;
+  setPcRemote({ busy: true, error: "" });
+  pcRemoteAction = (async () => {
+    try {
+      if (kind === "start") {
+        const next = await api.invoke<PcRemoteInfo>("pc_remote_start");
+        setPcRemote({ info: next });
+      } else {
+        await api.invoke("pc_remote_stop");
+        setPcRemote({ info: null });
+      }
+    } catch (e) {
+      setPcRemote({ error: String(e) });
+    } finally {
+      pcRemoteAction = null;
+      setPcRemote({ busy: false });
+    }
+  })();
+  return pcRemoteAction;
+}
+
+function PcRemoteSection({ lang, toast, copyText }: {
+  lang: Lang;
+  toast: (msg: string, kind?: "info" | "ok" | "err") => void;
+  copyText: (text: string) => Promise<void>;
+}) {
+  const T = (k: string) => tr(lang, "settings", k);
+  const remote = useSyncExternalStore(subscribePcRemote, getPcRemoteSnapshot, getPcRemoteSnapshot);
+  const { info, busy, error } = remote;
+  const [qr, setQr] = useState("");
+  const [copyError, setCopyError] = useState("");
+
+  useEffect(() => {
+    void refreshPcRemote();
+  }, []);
+
+  useEffect(() => {
+    const url = info?.url;
+    if (!url) { setQr(""); return; }
+    let alive = true;
+    // Same dark-on-light polarity and quiet zone as the release QR; inverted
+    // phone-camera decoders are unreliable on a dark Settings card.
+    QRCode.toDataURL(url, {
+      width: 220,
+      margin: 4,
+      color: { dark: "#0a0b0d", light: "#ffffff" },
+    }).then((u) => { if (alive) setQr(u); }).catch(() => {});
+    return () => { alive = false; };
+  }, [info?.url]);
+
+  const start = () => { setCopyError(""); void runPcRemoteAction("start"); };
+  const stop = () => { setCopyError(""); void runPcRemoteAction("stop"); };
+
+  const copy = () => {
+    if (!info) return;
+    setCopyError("");
+    copyText(info.url)
+      .then(() => toast(T("pc_remote_copied"), "ok"))
+      .catch((e) => setCopyError(String(e)));
+  };
+
+  const shownError = error || copyError;
+  return (
+    <SetGroup title={extra(lang, "desktopControl")}>
+      <div className="card">
+        <div className="set-row">
+          <div className="what">
+            <strong>{T("pc_remote_title")}</strong>
+            <span>{T("pc_remote_desc")}</span>
+          </div>
+          <div className="ctl">
+            <button className="btn ghost" disabled={busy} onClick={info ? stop : start}>
+              {info ? T("pc_remote_stop") : T("pc_remote_start")}
+            </button>
+          </div>
+        </div>
+        {shownError && <div className="pc-remote-error" role="alert">{shownError}</div>}
+        {info && (
+          <div className="pc-remote-panel">
+            {qr && <img className="qr-img pc-remote-qr" src={qr} alt={T("pc_remote_scan")} />}
+            <div className="pc-remote-meta">
+              <span className="pc-remote-hint">{T("pc_remote_scan")}</span>
+              <code className="pc-remote-url">{info.url}</code>
+              <button className="btn ghost pc-remote-copy" onClick={copy}>{T("pc_remote_copy")}</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </SetGroup>
   );
 }
 

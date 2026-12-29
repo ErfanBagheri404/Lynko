@@ -17,7 +17,7 @@
 
     <!-- Screen tab -->
     <string name="section_screen">SCHERM</string>
-    <string name="screen_state_idle">leeg</string>
+    <string name="screen_state_idle">inactief</string>
     <string name="screen_start">Spiegelen starten</string>
     <string name="fps_zero">0 fps</string>
 

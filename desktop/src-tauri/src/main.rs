@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+mod pc_remote;
 mod preflight;
 mod share_receive;
 mod transfer_receive;
@@ -93,6 +94,9 @@ struct LinkHandle {
     device_name: String,
     device_address: String,
     tx: tokio_mpsc::Sender<Message>,
+    /// Capacity-1 latest-frame channel for the native remote viewer. Kept
+    /// separate from `tx` so a slow socket can never build a 512-frame lag.
+    frame_tx: tokio_mpsc::Sender<Message>,
     alive: Arc<AtomicBool>,
 }
 
@@ -472,14 +476,15 @@ fn connect_inner(state: &LynkoState, device_id: &str) -> Result<(), String> {
 
     let app = state.app.lock().unwrap().clone().ok_or("app not ready")?;
     let (tx, rx) = tokio_mpsc::channel::<Message>(512);
+    let (frame_tx, frame_rx) = tokio_mpsc::channel::<Message>(1);
     let alive = Arc::new(AtomicBool::new(true));
 
-    { let mut link = state.link.lock().unwrap(); *link = Some(LinkHandle { device_id: device.id.clone(), device_name: device.name.clone(), device_address: device.address.clone(), tx: tx.clone(), alive: alive.clone() }); }
+    { let mut link = state.link.lock().unwrap(); *link = Some(LinkHandle { device_id: device.id.clone(), device_name: device.name.clone(), device_address: device.address.clone(), tx: tx.clone(), frame_tx, alive: alive.clone() }); }
 
     let gen = state.link_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = app.emit("log", serde_json::json!({ "msg": format!("link connecting to {} ({})", device.name, device.address) }));
 
-    tauri::async_runtime::spawn(run_link(app.clone(), device, tx, rx, alive.clone(), gen));
+    tauri::async_runtime::spawn(run_link(app.clone(), device, tx, rx, frame_rx, alive.clone(), gen));
     Ok(())
 }
 
@@ -488,6 +493,7 @@ async fn run_link(
     device: Device,
     _tx: tokio_mpsc::Sender<Message>,
     mut rx: tokio_mpsc::Receiver<Message>,
+    mut frame_rx: tokio_mpsc::Receiver<Message>,
     alive: Arc<AtomicBool>,
     gen: u64,
 ) {
@@ -536,12 +542,49 @@ async fn run_link(
         let _ = ws_sink.send(Message::Text(hello.into())).await;
     }
 
-    // writer: rx channel → ws_sink
+    // writer: control rx + latest-frame channel → ws_sink. Frames are
+    // prioritised, and frame_rx has capacity 1, so stale frames are dropped
+    // by the producer instead of queueing behind a slow Wi-Fi write.
     {
         let alive_w = alive.clone();
         tokio::spawn(async move {
-            while alive_w.load(Ordering::SeqCst) {
-                match tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+            'writer: while alive_w.load(Ordering::SeqCst) {
+                // Round-robin control messages and the capacity-1 frame slot.
+                // Draining all control first let a steady control stream (touch
+                // move events) starve video completely; alternating keeps both
+                // moving. try_recv avoids needing tokio's `macros` feature for
+                // select!.
+                let mut did_work = false;
+                'round: for _ in 0..8 {
+                    match rx.try_recv() {
+                        Ok(msg) => {
+                            did_work = true;
+                            if ws_sink.send(msg).await.is_err() { break 'writer; }
+                        }
+                        Err(tokio_mpsc::error::TryRecvError::Empty) => {
+                            match frame_rx.try_recv() {
+                                Ok(msg) => {
+                                    did_work = true;
+                                    if ws_sink.send(msg).await.is_err() { break 'writer; }
+                                }
+                                Err(tokio_mpsc::error::TryRecvError::Disconnected) => break 'round,
+                                Err(tokio_mpsc::error::TryRecvError::Empty) => break 'round,
+                            }
+                            continue 'round;
+                        }
+                        Err(tokio_mpsc::error::TryRecvError::Disconnected) => break 'writer,
+                    }
+                    match frame_rx.try_recv() {
+                        Ok(msg) => {
+                            did_work = true;
+                            if ws_sink.send(msg).await.is_err() { break 'writer; }
+                        }
+                        Err(tokio_mpsc::error::TryRecvError::Empty) => {}
+                        Err(tokio_mpsc::error::TryRecvError::Disconnected) => {}
+                    }
+                }
+                if did_work { continue; }
+                match tokio::time::timeout(Duration::from_millis(60), rx.recv()).await {
                     Ok(Some(msg)) => { if ws_sink.send(msg).await.is_err() { break; } }
                     Ok(None) => break,
                     Err(_) => continue,
@@ -557,8 +600,51 @@ async fn run_link(
                 share_receive::expire(&app,gen);
                 if txt.len() <= 70000 {
                     if let Ok(v)=serde_json::from_str::<serde_json::Value>(&txt) {
-                        if let Some(t)=v.get("t").and_then(|v|v.as_str()).filter(|t|t.starts_with("share_")) {
+                        let t = v.get("t").and_then(|v| v.as_str()).unwrap_or("");
+                        if t.starts_with("share_") {
                             share_receive::handle(&app,&_tx,gen,t,&v["d"]);
+                            continue;
+                        }
+                        // Native in-app remote: phone asks the PC to start,
+                        // stop, or forwards pointer/keyboard actions over the
+                        // already-authenticated link (no LAN HTTP/token needed
+                        // for the native viewer; the browser page remains a
+                        // backwards-compatible fallback).
+                        if t == "pc_remote_start" {
+                            let frame_tx = {
+                                let st = app.state::<LynkoState>();
+                                let link = st.link.lock().unwrap();
+                                link.as_ref()
+                                    .filter(|l| l.alive.load(Ordering::SeqCst))
+                                    .map(|l| l.frame_tx.clone())
+                            };
+                            match frame_tx.map(|ft| pc_remote::start_for_link(&app, ft)) {
+                                Some(Ok(info)) => {
+                                    let msg = serde_json::json!({ "t": "pc_remote_started", "d": { "port": info.port, "url": info.url } }).to_string();
+                                    let _ = _tx.try_send(Message::text(msg));
+                                }
+                                Some(Err(e)) => {
+                                    let msg = serde_json::json!({ "t": "pc_remote_error", "d": { "msg": e } }).to_string();
+                                    let _ = _tx.try_send(Message::text(msg));
+                                }
+                                None => {
+                                    let msg = serde_json::json!({ "t": "pc_remote_error", "d": { "msg": "Phone is not linked" } }).to_string();
+                                    let _ = _tx.try_send(Message::text(msg));
+                                }
+                            }
+                            continue;
+                        }
+                        if t == "pc_remote_stop" {
+                            pc_remote::stop_for_app(&app);
+                            let msg = serde_json::json!({ "t": "pc_remote_stopped", "d": {} }).to_string();
+                            let _ = _tx.try_send(Message::text(msg));
+                            continue;
+                        }
+                        if t == "pc_remote_input" {
+                            if let Err(e) = pc_remote::input_for_app(&app, None, &v["d"].to_string()) {
+                                let msg = serde_json::json!({ "t": "pc_remote_input_error", "d": { "msg": e } }).to_string();
+                                let _ = _tx.try_send(Message::text(msg));
+                            }
                             continue;
                         }
                     }
@@ -612,6 +698,20 @@ async fn run_link(
     }
 
     share_receive::clear(gen);
+    // A native remote session must not outlive the socket it streams to;
+    // detach first, and only stop the server if this link was using it.
+    // A superseded link's reader finishing late must not tear down the
+    // session attached to the newer link that replaced it.
+    let still_current = {
+        let st = app.state::<LynkoState>();
+        let link = st.link.lock().unwrap();
+        link.as_ref()
+            .map(|l| l.alive.load(Ordering::SeqCst) && l.tx.same_channel(&_tx))
+            .unwrap_or(false)
+    };
+    if still_current && pc_remote::detach_link_for_app(&app) {
+        pc_remote::stop_for_app(&app);
+    }
     alive.store(false, Ordering::SeqCst);
     let _ = app.emit("link_state", serde_json::json!({ "connected": false }));
     let _ = app.emit("log", serde_json::json!({ "msg": "link dropped" }));
@@ -2463,6 +2563,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(pc_remote::RemoteState::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let paired = load_pairs(&handle);
@@ -2534,6 +2635,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             share_receive::answer_share, check_pairing_ready,
+            pc_remote::pc_remote_start,
+            pc_remote::pc_remote_stop,
+            pc_remote::pc_remote_status,
+            pc_remote::pc_remote_set_input,
             protocol_info,
             app_version,
             list_devices,
