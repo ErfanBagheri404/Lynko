@@ -1034,43 +1034,35 @@ function ScreenView(props: ShellProps) {
   // back to its no-signal states instead of lying. (FPS is counted at App
   // level for the footer — no local tick here.)
   useEffect(() => {
-    let un: (() => void) | undefined;
-    // Frames come from the localhost frame server (Rust writes the newest
-    // JPEG into memory; http://127.0.0.1:7919/frame.jpg serves it). Polling
-    // beats event-push here: the browser loads the image natively (no base64
-    // through the Tauri bridge) and always gets the NEWEST frame — a slow
-    // paint can never queue up stale frames, which is exactly what made the
-    // mirror look delayed while taps felt instant.
-    const FRAME_URL = "http://127.0.0.1:7919/frame.jpg";
-    let lastSeq = -1;
-    // When the last NEW frame landed. A duplicate answer to a poll during a
-    // live stream is not idle time: backing off 120ms on it cut sampling to
-    // ~8fps whenever a fetch arrived between two phone frames.
-    let lastNew = 0;
+    // Frames come from the localhost frame server (Rust keeps the newest JPEG
+    // in memory). `/next.jpg?after=<seq>` LONG-POLLS: the server answers the
+    // instant a frame newer than `after` exists (or 204 after 2s idle), and
+    // always returns the latest one. One request stays in flight at a time, so
+    // a new frame is delivered without waiting out a fixed poll interval, and
+    // a slow decode can never queue a backlog — the server coalesces to newest.
+    const FRAME_URL = "http://127.0.0.1:7919/next.jpg";
+    let lastSeq = 0;
     let stop = false;
     const tick = async () => {
       if (stop) return;
       if (!readPreferences().screen) { setTimeout(tick, 250); return; }
-      let painted = false;
+      let r: Response | null = null;
       try {
-        const r = await fetch(`${FRAME_URL}?t=${Date.now()}`, { cache: "no-store" });
-        if (r.ok) {
-          const seq = Number(r.headers.get("X-Frame-Seq") ?? "-1");
-          if (seq !== lastSeq) {
-            lastSeq = seq;
-            lastNew = Date.now();
-            const blob = await r.blob();
-            // createImageBitmap decodes OFF the main thread and resolves
-            // async. createObjectURL + <img>.src made the WebView decode and
-            // paint on the main thread, so each frame stalled the input
-            // handlers and the picture landed a frame or two late.
-            let bmp: ImageBitmap;
-            try {
-              bmp = await createImageBitmap(blob);
-            } catch {
-              setTimeout(tick, 16);
-              return;
-            }
+        r = await fetch(`${FRAME_URL}?after=${lastSeq}&t=${Date.now()}`, { cache: "no-store" });
+        if (stop) return;
+        if (r.status === 200) {
+          const seq = Number(r.headers.get("X-Frame-Seq") ?? "0");
+          if (Number.isFinite(seq)) lastSeq = seq;
+          const blob = await r.blob();
+          // createImageBitmap decodes OFF the main thread and resolves
+          // async. createObjectURL + <img>.src made the WebView decode and
+          // paint on the main thread, so each frame stalled the input
+          // handlers and the picture landed a frame or two late.
+          let bmp: ImageBitmap | null = null;
+          try {
+            bmp = await createImageBitmap(blob);
+          } catch { /* corrupt/truncated JPEG: skip it, wait for the next */ }
+          if (bmp) {
             const el = paintRef.current;
             if (el) {
               const land = bmp.width > bmp.height;
@@ -1086,10 +1078,9 @@ function ScreenView(props: ShellProps) {
                 setDims({ w: bmp.width, h: bmp.height });
               }
               const ctx = el.getContext("2d");
-              if (ctx) { ctx.drawImage(bmp, 0, 0); bmp.close(); painted = true; }
-            } else {
-              bmp.close();
+              if (ctx) ctx.drawImage(bmp, 0, 0);
             }
+            bmp.close();
             if (!frameArrived.current) {
               frameArrived.current = true;
               // one state flip, to swap the placeholder for the canvas
@@ -1098,15 +1089,14 @@ function ScreenView(props: ShellProps) {
           }
         }
       } catch { /* server not up yet */ }
-      // Pace the poller. `setTimeout(tick, 0)` re-fetched and re-decoded a
-      // full JPEG back-to-back with no gap: sustained load that starves the
-      // WebView2 compositor, and the window repaints blank white. 30fps is
-      // past what the phone sends; idle backs off so a stalled link costs
-      // nothing.
-      const live = Date.now() - lastNew < 1000;
-      setTimeout(tick, painted ? 33 : live ? 16 : 120);
+      if (stop) return;
+      // 200: another frame may already be waiting — re-arm the long-poll
+      // immediately (the request itself blocks until a newer frame exists).
+      // 204: idle timeout, back off briefly; error: server isn't up yet.
+      if (r?.status === 200) { void tick(); return; }
+      setTimeout(tick, r?.status === 204 ? 150 : 250);
     };
-    tick();
+    void tick();
     const un2Promise = api.on<LinkState>("link_state", (e) => {
       if (!e.payload.connected) {
         frameArrived.current = false;
@@ -1122,7 +1112,6 @@ function ScreenView(props: ShellProps) {
       // Kill the poller: without this, every remount (dev HMR, strict-mode
       // double-invoke) stacks another fetch loop that keeps painting.
       stop = true;
-      un?.();
       void un2Promise.then((u) => u?.());
     };
   }, []);

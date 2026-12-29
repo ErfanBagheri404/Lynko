@@ -129,6 +129,17 @@ class LinkService : Service() {
     private var droppedFrames = 0
     private var bcastCount = 0
 
+    /* Latest-wins screen sender. The capture callback only publishes the
+     * newest frame here; a dedicated thread waits for the previous frame to
+     * leave Java-WebSocket's writer queue and then sends whatever is newest at
+     * that moment. If the link is slower than the compose rate, older unsent
+     * frames are overwritten (counted as drops → adaptive JPEG quality), never
+     * queued ahead of the freshest picture. */
+    private val screenFrameLock = java.lang.Object()
+    private var pendingScreenFrame: ByteArray? = null
+    private var screenSenderThread: Thread? = null
+    @Volatile private var screenSenderAlive = true
+
     // Idle watchdog: if all desktop clients disconnect while mirroring, hold
     // the capture pipeline alive for 60 s so a VPN-toggle / Wi-Fi blip
     // reconnect resumes instantly. After 60 s with no client, tear down
@@ -232,59 +243,130 @@ class LinkService : Service() {
         cpuLock = null
     }
 
+    private fun offerScreenFrame(frame: ByteArray) {
+        val server = linkServer ?: return
+        val conns = server.connections
+        // No snapshot here: the sender thread re-reads connections at send
+        // time, and this runs on the capture hot path (30 fps) — allocating a
+        // list per frame only to throw it away is pure GC pressure.
+        if (conns.none { it.isOpen }) return
+        bcastCount++
+        if (bcastCount % 60 == 1 || bcastCount == 1) Log.i(TAG, "bcast n=$bcastCount size=${frame.size} conns=${conns.size} srv=${System.identityHashCode(server)} inst=${System.identityHashCode(this)}")
+        val replaced: Boolean
+        synchronized(screenFrameLock) {
+            ensureScreenSenderLocked()
+            replaced = pendingScreenFrame != null
+            pendingScreenFrame = frame
+            screenFrameLock.notifyAll()
+        }
+        if (replaced) {
+            droppedFrames++
+            screenSession.get()?.noteDrop()
+            if (droppedFrames % 30 == 1) Log.w(TAG, "link saturated — dropped $droppedFrames frames total")
+        }
+    }
+
+    /** Caller holds [screenFrameLock]. */
+    private fun ensureScreenSenderLocked() {
+        if (screenSenderThread?.isAlive == true) return
+        screenSenderAlive = true
+        screenSenderThread = Thread({ screenSenderLoop() }, "lynko-screen-send").also {
+            it.isDaemon = true
+            it.start()
+        }
+    }
+
+    private fun screenQueuesBusy(): Boolean =
+        linkServer?.connections?.any { it.isOpen && it.hasBufferedData() } == true
+
+    private fun screenSenderLoop() {
+        while (screenSenderAlive) {
+            synchronized(screenFrameLock) {
+                while (screenSenderAlive && pendingScreenFrame == null) {
+                    try { screenFrameLock.wait() } catch (_: InterruptedException) { return }
+                }
+                if (!screenSenderAlive) return
+            }
+            // Wait until the previous frame has left every socket's writer
+            // queue. Newer captures overwrite pendingScreenFrame meanwhile, so
+            // the frame taken below is the newest one, not a stale queued one.
+            while (screenSenderAlive && screenQueuesBusy()) {
+                try { Thread.sleep(4) } catch (_: InterruptedException) { return }
+            }
+            if (!screenSenderAlive) return
+            val frame = synchronized(screenFrameLock) {
+                val f = pendingScreenFrame
+                pendingScreenFrame = null
+                f
+            } ?: continue
+            sendScreenFrameNow(frame)
+        }
+    }
+
+    private fun sendScreenFrameNow(frame: ByteArray) {
+        // Concurrent ws.send() interleaves writes (audio lives on another
+        // thread), so wait for the shared gate — bounded like audio so a
+        // wedged send can never park the sender thread forever.
+        var waited = 0
+        while (!sendBusy.compareAndSet(false, true)) {
+            if (waited >= 500) return
+            try { Thread.sleep(5) } catch (_: InterruptedException) { return }
+            waited += 5
+        }
+        try {
+            val conns = linkServer?.connections?.toList().orEmpty()
+            var sent = false
+            synchronized(sendLock) {
+                for (ws in conns) {
+                    // isOpen is only a hint: the socket can close between the
+                    // check and send(), which throws and kills the process.
+                    if (ws.isOpen) try { ws.send(frame); sent = true } catch (_: Exception) {}
+                }
+            }
+            if (sent) {
+                lastSendAt.set(System.currentTimeMillis())
+                screenSession.get()?.noteClean()
+            }
+        } finally {
+            sendBusy.set(false)
+        }
+    }
+
     private fun broadcastBinary(frame: ByteArray) {
-        val isJpeg = frame.size > 3 && frame[0] == 'L'.code.toByte()
         val server = linkServer ?: run {
-            if (isJpeg) Log.w(TAG, "bcast: linkServer NULL inst=${System.identityHashCode(this)}")
+            if (frame.size > 3 && frame[0] == 'L'.code.toByte()) Log.w(TAG, "bcast: linkServer NULL inst=${System.identityHashCode(this)}")
             return
         }
         val conns = server.connections.toList()
         if (conns.isEmpty()) {
-            if (isJpeg) Log.w(TAG, "bcast: conns=0 srv=${System.identityHashCode(server)} inst=${System.identityHashCode(this)}")
+            if (frame.size > 3 && frame[0] == 'L'.code.toByte()) Log.w(TAG, "bcast: conns=0 srv=${System.identityHashCode(server)} inst=${System.identityHashCode(this)}")
             return
         }
-        bcastCount++
-        if (bcastCount % 60 == 1 || bcastCount == 1) Log.i(TAG, "bcast n=$bcastCount size=${frame.size} conns=${conns.size} srv=${System.identityHashCode(server)} inst=${System.identityHashCode(this)}")
         val isScreen = frame.size > 3 && frame[0] == 'L'.code.toByte() &&
             frame[1] == 'V'.code.toByte() && frame[2] == '1'.code.toByte()
-        // Screen frames: gate on the REAL writer queue depth (Java-WebSocket
-        // outQueue via hasBufferedData). If the previous frame is still in the
-        // WS layer (TCP buffer full / writer not drained), drop this one —
-        // the next frame carries the latest screen state, and letting the
-        // queue grow causes ANR → service crash under MIUI. Audio is NEVER
-        // gated: 100ms/3KB chunks are tiny and a dropped one is an audible
-        // gap, whereas a dropped frame is invisible.
         if (isScreen) {
-            val pending = conns.any { it.isOpen && it.hasBufferedData() }
-            if (pending || !sendBusy.compareAndSet(false, true)) {
-                droppedFrames++
-                screenSession.get()?.noteDrop()
-                if (droppedFrames % 30 == 1) Log.w(TAG, "link saturated — dropped $droppedFrames frames total")
-                return
-            }
-        } else {
-            // Audio is never queue-dropped: a lost 100ms chunk is an audible
-            // gap. It waits for the gate (concurrent ws.send interleaves
-            // writes and corrupts the frame stream), bounded so a wedged send
-            // can't hang the capture thread forever.
-            var waited = 0
-            while (!sendBusy.compareAndSet(false, true)) {
-                if (waited >= 500) return
-                Thread.sleep(5)
-                waited += 5
-            }
+            offerScreenFrame(frame)
+            return
+        }
+        // Audio (and any other binary) is never queue-dropped: a lost 100ms
+        // chunk is an audible gap. It waits for the gate (concurrent ws.send
+        // interleaves writes and corrupts the stream), bounded so a wedged
+        // send can't hang the capture thread forever.
+        bcastCount++
+        if (bcastCount % 60 == 1 || bcastCount == 1) Log.i(TAG, "bcast n=$bcastCount size=${frame.size} conns=${conns.size} srv=${System.identityHashCode(server)} inst=${System.identityHashCode(this)}")
+        var waited = 0
+        while (!sendBusy.compareAndSet(false, true)) {
+            if (waited >= 500) return
+            Thread.sleep(5)
+            waited += 5
         }
         try {
             synchronized(sendLock) {
                 for (ws in conns) {
-                    // isOpen is only a hint: the socket can close between the
-                    // check and send(), which throws on the capture thread and
-                    // kills the process. Catch — the next frame retries.
                     if (ws.isOpen) try { ws.send(frame) } catch (_: Exception) {}
                 }
             }
             lastSendAt.set(System.currentTimeMillis())
-            if (isScreen) screenSession.get()?.noteClean()
         } finally {
             sendBusy.set(false)
         }
@@ -1353,6 +1435,11 @@ class LinkService : Service() {
         pairingServer?.stop()
         transferServer?.stop()
         linkServer?.stop()
+        screenSenderAlive = false
+        synchronized(screenFrameLock) {
+            pendingScreenFrame = null
+            screenFrameLock.notifyAll()
+        }
         screenSession.getAndSet(null)?.stop()
         audioSession.getAndSet(null)?.stop()
         stopLocalMirror()

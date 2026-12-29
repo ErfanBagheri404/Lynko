@@ -96,6 +96,61 @@ struct LinkHandle {
     alive: Arc<AtomicBool>,
 }
 
+/// Latest screen frame + its sequence number under ONE lock. The old layout
+/// kept the JPEG bytes and the sequence in separate fields: a reader could
+/// clone the NEW bytes and then load the OLD sequence, so the frontend treated
+/// a fresh frame as already painted and skipped it until the next arrived.
+struct FrameSlot {
+    inner: Mutex<FrameData>,
+    /// Signalled on every store so `/next.jpg` waiters answer immediately.
+    ready: std::sync::Condvar,
+}
+
+struct FrameData {
+    seq: u64,
+    bytes: Vec<u8>,
+}
+
+impl FrameSlot {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(FrameData { seq: 0, bytes: Vec::new() }),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Latest-frame-wins: replace any unconsumed frame and wake waiters.
+    fn store(&self, bytes: Vec<u8>) -> u64 {
+        let mut g = self.inner.lock().unwrap();
+        g.seq = g.seq.wrapping_add(1);
+        g.bytes = bytes;
+        self.ready.notify_all();
+        g.seq
+    }
+
+    fn snapshot(&self) -> (Vec<u8>, u64) {
+        let g = self.inner.lock().unwrap();
+        (g.bytes.clone(), g.seq)
+    }
+
+    /// Block until a frame newer than `after` exists, then return the latest
+    /// one (skipping any intermediate frames) and its sequence. `None` on
+    /// timeout — the caller answers 204 and the frontend re-arms its wait.
+    fn wait_after(&self, after: u64, timeout: Duration) -> Option<(Vec<u8>, u64)> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut g = self.inner.lock().unwrap();
+        while g.seq <= after || g.bytes.is_empty() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (next, _) = self.ready.wait_timeout(g, deadline - now).unwrap();
+            g = next;
+        }
+        Some((g.bytes.clone(), g.seq))
+    }
+}
+
 struct LynkoState {
     /// live mDNS browser results, keyed by instance id
     discovered: Mutex<HashMap<String, Device>>,
@@ -112,15 +167,12 @@ struct LynkoState {
     /// User setting (Settings view): when false, a dropped link stays down
     /// until the user reconnects manually. Gates spawn_reconnect.
     auto_reconnect: AtomicBool,
-    /// Latest screen frame (raw JPEG bytes), served to the WebView over a
-    /// localhost HTTP endpoint. Tauri's asset protocol refused to serve
+    /// Latest screen frame (raw JPEG bytes + sequence), served to the WebView
+    /// over a localhost HTTP endpoint. Tauri's asset protocol refused to serve
     /// percent-encoded Windows temp paths, and base64-in-JSON events
     /// bottlenecked at ~6fps; an in-memory HTTP endpoint lets Chromium load
     /// frames natively with zero serialization.
-    latest_frame: Mutex<Vec<u8>>,
-    /// Bumped every time latest_frame changes, so the frontend can skip
-    /// re-fetching an identical frame.
-    frame_seq: AtomicU64,
+    frames: FrameSlot,
 }
 
 impl LynkoState {
@@ -580,8 +632,7 @@ async fn run_link(
                         // JSON, no asset-protocol scope to fight.
                         if bin.len() > 3 && &bin[..3] == lynko_core::FRAME_MAGIC {
                             if let Some(st) = app.try_state::<LynkoState>() {
-                                *st.latest_frame.lock().unwrap() = bin[3..].to_vec();
-                                st.frame_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                st.frames.store(bin[3..].to_vec());
                             }
                         }
                         // Audio chunk (b"LA1" + header + PCM i16 LE): forward PCM to player.
@@ -867,7 +918,7 @@ fn save_photo(app: AppHandle, name: String, dataB64: String) -> Result<String, S
 /// capture, no re-encode, so the file matches what is on screen.
 #[tauri::command]
 fn capture_screenshot(app: AppHandle, state: State<'_, LynkoState>) -> Result<String, String> {
-    let bytes = state.latest_frame.lock().unwrap().clone();
+    let (bytes, _) = state.frames.snapshot();
     if bytes.is_empty() { return Err("no frame yet".into()); }
     let dir = app.path().picture_dir().map_err(|e| e.to_string())?.join("Lynko");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -2021,7 +2072,7 @@ fn get_pc_clipboard(app: tauri::AppHandle) -> Result<String, String> {
 /* frame server                                                        */
 /* ------------------------------------------------------------------ */
 
-/// Serves the newest screen frame as JPEG over http://127.0.0.1:7919/frame.jpg.
+/// Serves the newest screen frame as JPEG over `http://127.0.0.1:7919`.
 ///
 /// Why: the old path base64-encoded every frame into a Tauri event (+33%
 /// inflation, JSON serialization, ~6fps ceiling), and Tauri's asset protocol
@@ -2029,6 +2080,15 @@ fn get_pc_clipboard(app: tauri::AppHandle) -> Result<String, String> {
 /// Chromium loads an <img> from localhost natively — no serialization at all,
 /// and because only the latest frame is held, a slow renderer can never build
 /// up a backlog of stale frames.
+///
+/// Two endpoints:
+/// - `GET /frame.jpg` returns the current newest frame immediately (kept for
+///   compatibility and one-shot fetches).
+/// - `GET /next.jpg?after=<seq>` long-polls until a frame newer than `after`
+///   exists (204 after 2s idle), then returns the latest frame. The frontend
+///   keeps exactly one such request in flight, so a new frame is delivered
+///   the instant it arrives instead of waiting out a fixed 33ms poll interval,
+///   and slower decoding simply coalesces to the newest frame server-side.
 fn start_frame_server(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let server = match tiny_http::Server::http("127.0.0.1:7919") {
@@ -2038,65 +2098,83 @@ fn start_frame_server(app: tauri::AppHandle) {
                 return;
             }
         };
-        let _ = app.emit("log", serde_json::json!({ "msg": "frame server on http://127.0.0.1:7919/frame.jpg" }));
+        let _ = app.emit("log", serde_json::json!({ "msg": "frame server on http://127.0.0.1:7919/next.jpg" }));
         for req in server.incoming_requests() {
-            // Any path serves the newest frame; the frontend only ever asks
-            // for /frame.jpg but tolerating anything avoids 404 noise.
-            let (bytes, seq) = {
-                let st = match app.try_state::<LynkoState>() {
-                    Some(st) => st,
-                    None => continue,
-                };
-                let b = st.latest_frame.lock().unwrap().clone();
-                let s = st.frame_seq.load(std::sync::atomic::Ordering::Relaxed);
-                (b, s)
-            };
-            let header = tiny_http::Header::from_bytes(
-                &b"Content-Type"[..],
-                &b"image/jpeg"[..],
-            )
-            .unwrap();
-            let seq_header = tiny_http::Header::from_bytes(
-                &b"X-Frame-Seq"[..],
-                seq.to_string().as_bytes(),
-            )
-            .unwrap();
-            let no_store = tiny_http::Header::from_bytes(
-                &b"Cache-Control"[..],
-                &b"no-store"[..],
-            )
-            .unwrap();
-            // CORS: the WebView origin (tauri://localhost / http://tauri.localhost)
-            // is NOT same-origin with 127.0.0.1:7919 — without this header the
-            // browser blocks reading the fetch() response and the mirror stays
-            // stuck on "waiting for frames". GET + no custom headers = simple
-            // request, so no OPTIONS preflight handling is needed.
-            let cors = tiny_http::Header::from_bytes(
-                &b"Access-Control-Allow-Origin"[..],
-                &b"*"[..],
-            )
-            .unwrap();
-            // X-Frame-Seq is the frame's version token — the poll loop compares
-            // it to skip redundant repaints. It is NOT on the CORS safelist
-            // (only Cache-Control/Content-Language/Content-Length/Content-Type/
-            // Expires/Last-Modified/Pragma are), so a cross-origin fetch reads
-            // it back as null. Without exposing it the comparison is always
-            // -1 === -1, the loop never paints, and the mirror sits on
-            // "waiting for frames" while JPEGs pile up behind it.
-            let expose = tiny_http::Header::from_bytes(
-                &b"Access-Control-Expose-Headers"[..],
-                &b"X-Frame-Seq"[..],
-            )
-            .unwrap();
-            let resp = tiny_http::Response::from_data(bytes)
-                .with_header(header)
-                .with_header(seq_header)
-                .with_header(no_store)
-                .with_header(cors)
-                .with_header(expose);
-            let _ = req.respond(resp);
+            let url = req.url().to_string();
+            let path = url.split('?').next().unwrap_or("");
+            if path == "/next.jpg" {
+                // Long-poll on its own thread so blocking waiters never stop
+                // the accept loop (a second window / stale tab can't wedge it).
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let after = url
+                        .split_once('?')
+                        .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("after=")))
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let Some(st) = app.try_state::<LynkoState>() else { return };
+                    match st.frames.wait_after(after, Duration::from_millis(2000)) {
+                        Some((bytes, seq)) => {
+                            let _ = req.respond(frame_response(bytes, seq, 200));
+                        }
+                        None => {
+                            let (_, seq) = st.frames.snapshot();
+                            let _ = req.respond(frame_response(Vec::new(), seq, 204));
+                        }
+                    }
+                });
+                continue;
+            }
+            // Any other path serves the newest frame immediately; tolerating
+            // it avoids 404 noise from the old /frame.jpg callers.
+            let Some(st) = app.try_state::<LynkoState>() else { continue };
+            let (bytes, seq) = st.frames.snapshot();
+            let _ = req.respond(frame_response(bytes, seq, 200));
         }
     });
+}
+
+fn frame_response(bytes: Vec<u8>, seq: u64, status: u16) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    let header = tiny_http::Header::from_bytes(
+        &b"Content-Type"[..],
+        &b"image/jpeg"[..],
+    )
+    .unwrap();
+    let seq_header = tiny_http::Header::from_bytes(
+        &b"X-Frame-Seq"[..],
+        seq.to_string().as_bytes(),
+    )
+    .unwrap();
+    let no_store = tiny_http::Header::from_bytes(
+        &b"Cache-Control"[..],
+        &b"no-store"[..],
+    )
+    .unwrap();
+    // CORS: the WebView origin (tauri://localhost / http://tauri.localhost)
+    // is NOT same-origin with 127.0.0.1:7919 — without this header the
+    // browser blocks reading the fetch() response and the mirror stays
+    // stuck on "waiting for frames". GET + no custom headers = simple
+    // request, so no OPTIONS preflight handling is needed.
+    let cors = tiny_http::Header::from_bytes(
+        &b"Access-Control-Allow-Origin"[..],
+        &b"*"[..],
+    )
+    .unwrap();
+    // X-Frame-Seq is the frame's version token — the client passes it back as
+    // ?after= to wait for strictly newer frames. It is NOT on the CORS
+    // safelist, so a cross-origin fetch reads it back as null unless exposed.
+    let expose = tiny_http::Header::from_bytes(
+        &b"Access-Control-Expose-Headers"[..],
+        &b"X-Frame-Seq"[..],
+    )
+    .unwrap();
+    tiny_http::Response::from_data(bytes)
+        .with_status_code(status)
+        .with_header(header)
+        .with_header(seq_header)
+        .with_header(no_store)
+        .with_header(cors)
+        .with_header(expose)
 }
 
 /// Newest audio chunk as raw PCM (GET http://127.0.0.1:7920/audio.pcm).
@@ -2473,8 +2551,7 @@ fn main() {
                 app: Mutex::new(Some(handle.clone())),
                 link_gen: AtomicU64::new(0),
                 auto_reconnect: AtomicBool::new(true),
-                latest_frame: Mutex::new(Vec::new()),
-                frame_seq: AtomicU64::new(0),
+                frames: FrameSlot::new(),
             });
             if let Some(win) = app.get_webview_window("main") {
                 restore_window(&win);
@@ -2660,6 +2737,38 @@ mod tests {
     fn hello_frame_escapes_hostile_alias_names() {
         let v: serde_json::Value = serde_json::from_str(&hello_frame(r#"My "PC"\x"#)).unwrap();
         assert_eq!(v["d"]["alias"], r#"My "PC"\x"#);
+    }
+
+    #[test]
+    fn frame_slot_returns_latest_once_and_waits_for_newer() {
+        let slot = FrameSlot::new();
+        // No frame yet: long-poll times out instead of inventing one.
+        assert!(slot.wait_after(0, Duration::from_millis(20)).is_none());
+        assert_eq!(slot.store(vec![1, 2, 3]), 1);
+        let (b, s) = slot.wait_after(0, Duration::from_millis(50)).unwrap();
+        assert_eq!((b, s), (vec![1, 2, 3], 1));
+        // Already caught up: waits and times out.
+        assert!(slot.wait_after(1, Duration::from_millis(20)).is_none());
+        // Several frames land while the client is busy: one call returns the
+        // newest and skips the older ones (latest-frame-wins).
+        slot.store(vec![4]);
+        slot.store(vec![5, 6]);
+        let (b, s) = slot.wait_after(1, Duration::from_millis(50)).unwrap();
+        assert_eq!((b, s), (vec![5, 6], 3));
+        // Snapshot and sequence are read under the same lock.
+        assert_eq!(slot.snapshot(), (vec![5, 6], 3));
+    }
+
+    #[test]
+    fn frame_slot_long_poll_wakes_on_arrival() {
+        let slot = Arc::new(FrameSlot::new());
+        let s2 = slot.clone();
+        let t = std::thread::spawn(move || s2.wait_after(0, Duration::from_millis(500)));
+        std::thread::sleep(Duration::from_millis(30));
+        slot.store(vec![9; 4]);
+        let (b, s) = t.join().unwrap().expect("woken by store");
+        assert_eq!(s, 1);
+        assert_eq!(b.len(), 4);
     }
 }
 

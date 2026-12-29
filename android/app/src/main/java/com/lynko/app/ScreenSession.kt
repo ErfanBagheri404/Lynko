@@ -68,7 +68,7 @@ class ScreenSession(
     private var height = (realSize.y * scaleToDisplay).toInt().coerceAtLeast(720)
     private var density = (metrics.densityDpi * scaleToDisplay).toInt().coerceAtLeast(120)
     private var lastFrameAt = 0L
-    private var jpegQuality = 65
+    @Volatile private var jpegQuality = 65
     private var drops = 0
 
     /** Capture-width target the desktop asked for (0 = keep the 540p default). */
@@ -87,9 +87,14 @@ class ScreenSession(
     private var lastAdaptAt = 0L
 
     // Reused per frame — zero steady-state allocation, no GC churn. Sized
-    // from the CURRENT width, so a quality change rebuilds them.
+    // from the CURRENT width, so a size change rebuilds them (a JPEG-quality
+    // change is live and does not touch the pipeline).
     private var rawBitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     private var row: ByteArray = ByteArray(width * 4)
+    // Stride-packing scratch for ImageReader's 64B-aligned rows. Reused like
+    // rawBitmap: a fresh allocation here was ~2.6 MB per frame at 540p, every
+    // frame, 30 times a second.
+    private var packedBuffer: java.nio.ByteBuffer? = null
     private val baos = ByteArrayOutputStream(256 * 1024)
 
     /** Backpressure feedback from LinkService: when frames are being dropped
@@ -162,9 +167,10 @@ class ScreenSession(
 
         /** Re-tune the live capture. A no-op when the mirror is not running,
          *  so a preset clicked in Settings before starting costs nothing.
-         *  Runs on the WS thread; the pipeline is only torn down and rebuilt
-         *  on the frame handler thread. The MediaProjection token is never
-         *  released, so no fresh consent is needed. */
+         *  Runs on the WS thread. A JPEG-quality change applies to the next
+         *  compressed frame immediately; only an actual size change tears the
+         *  pipeline down (on the frame handler thread and without releasing
+         *  the MediaProjection token, so no fresh consent is needed). */
         fun applyQuality(maxWidth: Int, quality: Int) {
             active?.applyQualityLive(maxWidth, quality)
         }
@@ -173,8 +179,26 @@ class ScreenSession(
     private fun applyQualityLive(maxWidth: Int, quality: Int) {
         if (maxWidth <= 0 && quality <= 0) return
         if (maxWidth > 0) requestedMaxWidth = maxWidth.coerceIn(360, 2160)
-        if (quality > 0) requestedQuality = quality.coerceIn(30, 100)
-        handler?.post { safeBuild("quality") }
+        if (quality > 0) {
+            requestedQuality = quality.coerceIn(30, 100)
+            // JPEG quality is a per-compress argument: the very next frame
+            // uses it. Applying it here instead of rebuilding means a preset
+            // change no longer tears down the ImageReader/VirtualDisplay
+            // surface and freezes the mirror for a rebuild.
+            jpegQuality = requestedQuality
+        }
+        // Width-only presets still need a rebuild (the capture surface has to
+        // change), but only when the resolved dimensions actually changed.
+        if (maxWidth <= 0) return
+        handler?.post {
+            if (!running) return@post
+            val real = ScreenSize.size(context)
+            val target = if (requestedMaxWidth > 0) requestedMaxWidth else 540
+            val scale = (target / real.x.toFloat()).coerceAtMost(1f)
+            val w = (real.x * scale).toInt().coerceAtLeast(360)
+            val h = (real.y * scale).toInt().coerceAtLeast(720)
+            if (w != width || h != height) safeBuild("quality")
+        }
     }
 
     /** Resolve the effective capture size: the desktop's capture width wins,
@@ -190,6 +214,7 @@ class ScreenSession(
         if (requestedQuality > 0) jpegQuality = requestedQuality
         rawBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         row = ByteArray(width * 4)
+        packedBuffer = null
     }
 
     fun start() {
@@ -254,9 +279,13 @@ class ScreenSession(
                     rawBitmap.copyPixelsFromBuffer(buffer)
                 } else {
                     // stride padding (ImageReader rounds rows to 64B): bulk
-                    // copy would skew into bands — copy row by row.
+                    // copy would skew into bands — copy row by row into the
+                    // scratch buffer reused across frames.
                     val rowBytes = width * 4
-                    val bb = java.nio.ByteBuffer.allocate(rowBytes * height)
+                    val need = rowBytes * height
+                    val bb = packedBuffer?.takeIf { it.capacity() >= need }
+                        ?: java.nio.ByteBuffer.allocate(need).also { packedBuffer = it }
+                    bb.clear()
                     for (y in 0 until height) {
                         buffer.position(y * stride)
                         buffer.get(row, 0, rowBytes)
