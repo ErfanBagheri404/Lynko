@@ -39,8 +39,8 @@
     <string name="prep_theme_system">Système</string>
     <string name="prep_theme_dark">Sombre</string>
     <string name="prep_theme_light">Clair</string>
-    <string name="prep_state_on">on</string>
-    <string name="prep_state_off">off</string>
+    <string name="prep_state_on">activé</string>
+    <string name="prep_state_off">désactivé</string>
     <string name="home_hint">Même Wi-Fi · application de bureau requise</string>
     <string name="step_1">Démarrer Lynko sur ce téléphone</string>
     <string name="step_2">Saisir le PIN affiché sur votre bureau</string>

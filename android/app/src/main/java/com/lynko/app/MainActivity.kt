@@ -44,7 +44,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navSettings: LinearLayout
     private lateinit var navSettingsIcon: android.widget.ImageView
     private lateinit var navSettingsLabel: TextView
+    private lateinit var homePage: LinearLayout
     private lateinit var homeContainer: ScrollView
+    private lateinit var pcHomeContainer: FrameLayout
+    private lateinit var pcPanel: RemotePcPanel
+    private lateinit var homeModePhone: LinearLayout
+    private lateinit var homeModePc: LinearLayout
+    private lateinit var homeModePhoneIcon: android.widget.ImageView
+    private lateinit var homeModePcIcon: android.widget.ImageView
+    private lateinit var homeModePhoneLabel: TextView
+    private lateinit var homeModePcLabel: TextView
+    private var homeMode = 0  // 0=mirror phone, 1=mirror desktop
+    private var lastLink = false
+    private var resumed = false
     private lateinit var screenContainer: FrameLayout
     private lateinit var screenTab: ShareTabView
     private lateinit var navHome: LinearLayout
@@ -105,7 +117,28 @@ class MainActivity : AppCompatActivity() {
         navSettingsIcon = findViewById(R.id.navSettingsIcon)
         navSettingsLabel = findViewById(R.id.navSettingsLabel)
         navSettings.setOnClickListener { Haptics.tap(it); switchTab(2) }
+        homePage = findViewById(R.id.homePage)
         homeContainer = findViewById(R.id.homeContainer)
+        pcHomeContainer = findViewById(R.id.pcHomeContainer)
+        homeModePhone = findViewById(R.id.homeModePhone)
+        homeModePc = findViewById(R.id.homeModePc)
+        homeModePhoneIcon = findViewById(R.id.homeModePhoneIcon)
+        homeModePcIcon = findViewById(R.id.homeModePcIcon)
+        homeModePhoneLabel = findViewById(R.id.homeModePhoneLabel)
+        homeModePcLabel = findViewById(R.id.homeModePcLabel)
+        homeModePhoneLabel.text = Loc.t("phone", "home_mode_phone")
+        homeModePcLabel.text = Loc.t("phone", "home_mode_pc")
+        homeModePhone.setOnClickListener { v -> Haptics.tap(v); selectHomeMode(0) }
+        homeModePc.setOnClickListener { v -> Haptics.tap(v); selectHomeMode(1) }
+        pcPanel = RemotePcPanel(this)
+        pcHomeContainer.addView(
+            pcPanel,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        lastLink = PhoneState.link
         screenContainer = findViewById(R.id.screenContainer)
         navHome = findViewById(R.id.navHome)
         navScreen = findViewById(R.id.navScreen)
@@ -147,7 +180,10 @@ class MainActivity : AppCompatActivity() {
         screenTab.onReceive = { startLinkService() }
         screenTab.onControlPc = {
             if (!PhoneState.link) showFeedback(Loc.t("phone", "pc_remote_disconnected"))
-            else startActivity(Intent(this, RemotePcActivity::class.java))
+            else {
+                switchTab(0, false)
+                selectHomeMode(1)
+            }
         }
         screenTab.onPickFile = { pickShareFile(false) }
         screenTab.onPickMedia = { pickShareFile(true) }
@@ -182,6 +218,15 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 renderState()
                 screenTab.render()
+                val linked = PhoneState.link
+                if (linked != lastLink) {
+                    lastLink = linked
+                    if (resumed && linked) {
+                        if (currentTab == 0 && homeMode == 1) pcPanel.startSession()
+                    } else if (resumed) {
+                        pcPanel.onLinkLost()
+                    }
+                }
             }
         }
         renderState()
@@ -243,26 +288,24 @@ class MainActivity : AppCompatActivity() {
             else -> tag.substringBefore('-')
         }
         val activeLang = norm(activeTag)
-        val row = findViewById<LinearLayout>(R.id.langRow)
-        val ui = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.lynko_ui)
-        val ripple = android.util.TypedValue()
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-        val gap = (4 * resources.displayMetrics.density).toInt()
-        langs.forEach { (tag, name) ->
-            val chip = TextView(this).apply {
-                text = name
-                textSize = 13f
-                typeface = ui
-                gravity = android.view.Gravity.CENTER
-                setTextColor(if (norm(tag) == activeLang) pal.amber else pal.ink1)
-                setPadding(gap * 3, 0, gap * 3, 0)
-                setBackgroundResource(ripple.resourceId)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (40 * resources.displayMetrics.density).toInt(),
-                )
-                setOnClickListener {
-                    Haptics.tap(it)
+        val langRow = findViewById<LinearLayout>(R.id.langRow)
+        val langValue = findViewById<TextView>(R.id.langValue)
+        // The row shows the language that is actually active. Traditional
+        // Chinese falls back to English, so use Loc.lang when no chip matches.
+        var activeIndex = langs.indexOfFirst { norm(it.first) == activeLang }
+        if (activeIndex < 0) activeIndex = langs.indexOfFirst { it.first == Loc.lang }
+        if (activeIndex < 0) activeIndex = 0
+        langValue.text = langs[activeIndex].second
+        langRow.setOnClickListener { v ->
+            Haptics.tap(v)
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.language)
+                .setSingleChoiceItems(
+                    langs.map { it.second }.toTypedArray(),
+                    activeIndex,
+                ) { dialog, which ->
+                    val tag = langs[which].first
+                    dialog.dismiss()
                     if (norm(tag) != activeLang) {
                         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
                         // The foreground service outlives the activity and keeps its own Loc
@@ -270,22 +313,26 @@ class MainActivity : AppCompatActivity() {
                         LinkService.refreshLocale(this@MainActivity)
                     }
                 }
-            }
-            row.addView(chip)
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
         val motionToggle = findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.motionToggle)
         motionToggle.isChecked = getPreferences(Context.MODE_PRIVATE).getBoolean("motion", true)
         motionToggle.setOnCheckedChangeListener { _, enabled ->
             getPreferences(Context.MODE_PRIVATE).edit().putBoolean("motion", enabled).apply()
             showFeedback(getString(if (enabled) R.string.motion_on else R.string.motion_off))
-            if (!enabled) listOf(homeContainer, screenContainer, settingsContainer).forEach {
+            if (!enabled) listOf(homePage, screenContainer, settingsContainer).forEach {
                 it.animate().cancel(); it.alpha = 1f; it.translationY = 0f
             }
         }
         switchTab(savedInstanceState?.getInt("tab", 0) ?: 0, false)
+        selectHomeMode(savedInstanceState?.getInt("home_mode", 0) ?: 0)
         val root = findViewById<View>(R.id.appRoot)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                    androidx.core.view.WindowInsetsCompat.Type.ime()
+            )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
@@ -348,7 +395,7 @@ class MainActivity : AppCompatActivity() {
         val selected = tab.coerceIn(0, 2)
         val changed = currentTab != selected
         currentTab = selected
-        val pages = listOf(homeContainer, screenContainer, settingsContainer)
+        val pages = listOf(homePage, screenContainer, settingsContainer)
         val navs = listOf(navHome, navScreen, navSettings)
         val icons = listOf(navHomeIcon, navScreenIcon, navSettingsIcon)
         val labels = listOf(navHomeLabel, navScreenLabel, navSettingsLabel)
@@ -361,12 +408,44 @@ class MainActivity : AppCompatActivity() {
             labels[i].setTextColor(if (active) pal.amber else pal.ink1)
             labels[i].paint.isFakeBoldText = active
         }
+        if (selected == 0) {
+            if (homeMode == 1) {
+                if (PhoneState.link) pcPanel.startSession() else pcPanel.showDisconnected()
+            }
+        } else {
+            // Switching away from Home ends a running PC-remote session.
+            pcPanel.stopSession()
+        }
         if (changed && animate && motionEnabled()) {
             val incoming: View = pages[selected]
             incoming.alpha = 0f
             incoming.translationY = 8f * resources.displayMetrics.density
             incoming.animate().alpha(1f).translationY(0f).setDuration(180L)
                 .setInterpolator(android.view.animation.PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
+        }
+    }
+
+    /** Switch Home between the phone mirror page and the embedded PC viewer. */
+    private fun selectHomeMode(mode: Int) {
+        val selected = mode.coerceIn(0, 1)
+        homeMode = selected
+        val phoneSelected = selected == 0
+        homeModePhone.isSelected = phoneSelected
+        homeModePc.isSelected = !phoneSelected
+        val phoneColor = if (phoneSelected) pal.amber else pal.ink1
+        val pcColor = if (!phoneSelected) pal.amber else pal.ink1
+        homeModePhoneIcon.setColorFilter(phoneColor)
+        homeModePcIcon.setColorFilter(pcColor)
+        homeModePhoneLabel.setTextColor(phoneColor)
+        homeModePcLabel.setTextColor(pcColor)
+        homeModePhoneLabel.paint.isFakeBoldText = phoneSelected
+        homeModePcLabel.paint.isFakeBoldText = !phoneSelected
+        homeContainer.visibility = if (phoneSelected) View.VISIBLE else View.GONE
+        pcHomeContainer.visibility = if (phoneSelected) View.GONE else View.VISIBLE
+        if (phoneSelected) {
+            pcPanel.stopSession()
+        } else if (currentTab == 0) {
+            if (PhoneState.link) pcPanel.startSession() else pcPanel.showDisconnected()
         }
     }
 
@@ -384,18 +463,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("tab", currentTab)
+        outState.putInt("home_mode", homeMode)
         outState.putBoolean("prep_open", prepActive)
         super.onSaveInstanceState(outState)
     }
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         ShareSender.onChange = null
         LynkoAccessibilityService.onChange = null
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         ShareSender.onChange = { screenTab.render() }
         screenTab.render()
         readShareIntent()
@@ -406,12 +488,21 @@ class MainActivity : AppCompatActivity() {
         }
         prepView?.onScreenResume()
         switchTab(currentTab, false)
+        lastLink = PhoneState.link
         renderState()
         screenTab.render()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Home's embedded PC viewer must not keep the desktop capturing while
+        // the app is in the background; onResume's switchTab restarts it.
+        pcPanel.stopSession()
+    }
+
     override fun onDestroy() {
         PhoneState.onChange = null
+        pcPanel.destroy()
         feedback?.dismiss()
         feedback = null
         super.onDestroy()
@@ -475,7 +566,10 @@ class MainActivity : AppCompatActivity() {
     private fun stopLink() {
         // Clear BEFORE stopService: teardown lands on the main looper a beat
         // later, and renderState() here would still see running=true (stale
-        // "Waiting" + a Stop button that's already been tapped).
+        // "Waiting" + a Stop button that's already been tapped). The link
+        // flag outlives the service's onDestroy notify, so clear it here too —
+        // otherwise a connected phone stays "Connected" after Stop.
+        PhoneState.setLink(false)
         LinkService.running = false
         stopService(Intent(this, LinkService::class.java))
         renderState()

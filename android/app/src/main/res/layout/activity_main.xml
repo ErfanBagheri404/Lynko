@@ -7,12 +7,107 @@
     android:orientation="vertical"
     android:background="@color/paper">
 
-    <!-- Home tab -->
-    <ScrollView
-        android:id="@+id/homeContainer"
+    <!-- Home tab: one mode selector over the phone page or the embedded PC
+         viewer, so both surfaces share the same Home navigation item. -->
+    <LinearLayout
+        android:id="@+id/homePage"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:orientation="vertical"
+        android:visibility="visible">
+
+        <LinearLayout
+            android:id="@+id/homeModeRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="10dp">
+
+            <LinearLayout
+                android:id="@+id/homeModePhone"
+                android:layout_width="0dp"
+                android:layout_height="60dp"
+                android:layout_weight="1"
+                android:background="@drawable/mode_tile_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingEnd="10dp">
+
+                <ImageView
+                    android:id="@+id/homeModePhoneIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_phone" />
+
+                <TextView
+                    android:id="@+id/homeModePhoneLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:textColor="@color/ink0"
+                    android:fontFamily="@font/lynko_ui"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
+
+            <LinearLayout
+                android:id="@+id/homeModePc"
+                android:layout_width="0dp"
+                android:layout_height="60dp"
+                android:layout_weight="1"
+                android:background="@drawable/mode_tile_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingEnd="10dp">
+
+                <ImageView
+                    android:id="@+id/homeModePcIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_desktop" />
+
+                <TextView
+                    android:id="@+id/homeModePcLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:textColor="@color/ink0"
+                    android:fontFamily="@font/lynko_ui"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/homePages"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+    <ScrollView
+        android:id="@+id/homeContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:fillViewport="true"
         android:visibility="visible">
 
@@ -237,6 +332,14 @@
         </LinearLayout>
     </ScrollView>
 
+    <FrameLayout
+        android:id="@+id/pcHomeContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
+
     <!-- Screen tab (hidden initially) -->
     <FrameLayout
         android:id="@+id/screenContainer"
@@ -266,15 +369,44 @@
                 android:textColor="@color/ink2" android:fontFamily="monospace" android:textSize="10sp"
                 android:letterSpacing="0.2" />
 
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="6dp" android:layout_marginBottom="2dp" android:text="@string/language"
-                android:textColor="@color/ink0" android:fontFamily="@font/lynko_ui" android:textSize="15sp" />
+            <LinearLayout
+                android:id="@+id/langRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="16dp"
+                android:paddingBottom="16dp">
 
-            <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="10dp" android:scrollbars="none">
-                <LinearLayout android:id="@+id/langRow" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:orientation="horizontal" />
-            </HorizontalScrollView>
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/language"
+                    android:textColor="@color/ink0"
+                    android:fontFamily="@font/lynko_ui"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/langValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="10dp"
+                    android:textColor="@color/ink1"
+                    android:fontFamily="@font/lynko_ui"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="›"
+                    android:textColor="@color/ink1"
+                    android:textSize="18sp"
+                    android:fontFamily="monospace" />
+            </LinearLayout>
 
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginBottom="16dp" android:text="@string/language_hint"

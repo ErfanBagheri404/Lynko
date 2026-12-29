@@ -12,12 +12,12 @@
     <string name="section_signal">TÍN HIỆU</string>
     <string name="requires">YÊU CẦU</string>
     <string name="section_start">BẮT ĐẦU</string>
-    <string name="start">Bắt đầu Lyn</string>
+    <string name="start">Bắt đầu Lynko</string>
     <string name="not_running">Chưa chạy</string>
 
     <!-- Screen tab -->
     <string name="section_screen">MÀN HÌNH</string>
-    <string name="screen_state_idle">idle</string>
+    <string name="screen_state_idle">Chờ</string>
     <string name="screen_start">Bắt đầu phản chiếu</string>
     <string name="fps_zero">0 fps</string>
 

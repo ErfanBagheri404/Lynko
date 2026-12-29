@@ -216,15 +216,15 @@ class ShareTabView(context: Context) : LinearLayout(context) {
         // None is "selected" — hairline only, amber stays for live state.
         pickerRow.orientation = VERTICAL
         val pickers = listOf(
-            Triple("picker_file", R.drawable.ic_file) { onPickFile?.invoke() ?: onChoose?.invoke() },
-            Triple("picker_media", R.drawable.ic_media) { onPickMedia?.invoke() ?: onChoose?.invoke() },
-            Triple("picker_text", R.drawable.ic_text) { onPickText?.invoke() ?: onChoose?.invoke() },
-            Triple("picker_paste", R.drawable.ic_paste) { onPaste?.invoke() ?: onChoose?.invoke() },
+            Triple(Loc.t("phone", "picker_file"), R.drawable.ic_file) { onPickFile?.invoke() ?: onChoose?.invoke() },
+            Triple(Loc.t("phone", "picker_media"), R.drawable.ic_media) { onPickMedia?.invoke() ?: onChoose?.invoke() },
+            Triple(Loc.t("phone", "picker_text"), R.drawable.ic_text) { onPickText?.invoke() ?: onChoose?.invoke() },
+            Triple(Loc.t("phone", "picker_paste"), R.drawable.ic_paste) { onPaste?.invoke() ?: onChoose?.invoke() },
         )
         pickers.chunked(2).forEachIndexed { r, pair ->
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
-            pair.forEachIndexed { i, (key, icon, cb) ->
-                row.addView(tile(Loc.t("phone", key), icon) { cb() },
+            pair.forEachIndexed { i, (label, icon, cb) ->
+                row.addView(tile(label, icon) { cb() },
                     LayoutParams(0, dp(78), 1f).apply { if (i > 0) marginStart = dp(8) })
             }
             pickerRow.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -323,13 +323,11 @@ class ShareTabView(context: Context) : LinearLayout(context) {
             textDirection = View.TEXT_DIRECTION_LOCALE
         }, bottom = dp(6))
 
-        val stateKey = when {
-            linked && UsbState.connected -> "share_state_usb"
-            linked -> "share_state_wifi"
-            else -> null
+        if (linked) {
+            val state = if (UsbState.connected) Loc.t("phone", "share_state_usb")
+            else Loc.t("phone", "share_state_wifi")
+            add(targetCard, tv(state, 13f, pal.green), bottom = dp(6))
         }
-        if (stateKey != null)
-            add(targetCard, tv(Loc.t("phone", stateKey), 13f, pal.green), bottom = dp(6))
         if (linked) {
             // Favorites (LocalSend ♡): keeps a recurring desktop at the top of
             // the picker. Outline chip, amber only while pinned.
@@ -459,18 +457,18 @@ class ShareTabView(context: Context) : LinearLayout(context) {
             )
         }
 
-        val endKey = when (s.status) {
-            SessionStatus.finished -> "general_finished"
-            SessionStatus.finishedWithErrors -> "finished_error"
-            SessionStatus.declined -> "rejected"
-            SessionStatus.recipientBusy -> "recipient_busy"
-            SessionStatus.tooManyAttempts -> "too_many_attempts"
-            SessionStatus.canceledBySender -> "canceled_sender"
-            SessionStatus.canceledByReceiver -> "canceled_receiver"
+        val endText = when (s.status) {
+            SessionStatus.finished -> Loc.t("phone", "general_finished")
+            SessionStatus.finishedWithErrors -> Loc.t("phone", "finished_error")
+            SessionStatus.declined -> Loc.t("phone", "rejected")
+            SessionStatus.recipientBusy -> Loc.t("phone", "recipient_busy")
+            SessionStatus.tooManyAttempts -> Loc.t("phone", "too_many_attempts")
+            SessionStatus.canceledBySender -> Loc.t("phone", "canceled_sender")
+            SessionStatus.canceledByReceiver -> Loc.t("phone", "canceled_receiver")
             else -> null
         }
-        if (endKey != null) {
-            add(progressCard, tv(Loc.t("phone", endKey), 15f, fgColor, bold = true), top = dp(10), bottom = dp(8))
+        if (endText != null) {
+            add(progressCard, tv(endText, 15f, fgColor, bold = true), top = dp(10), bottom = dp(8))
             add(progressCard, amp(Loc.t("phone", "general_close"), true) { Transfers.dismiss() })
         } else {
             add(progressCard, amp(Loc.t("phone", "general_cancel"), false) {

@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -30,91 +31,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Full-screen native viewer/controller for the PC's screen. Frames arrive as
- * binary "LC1" WebSocket messages over the already-paired link; input goes
- * back as pc_remote_input JSON. No browser, LAN URL, token or QR required.
- *
- * Two control modes:
- *  - Touch: absolute — tapping the image injects at that exact screen point.
- *  - Trackpad: relative virtual pointer with a visible cursor, tap = click,
- *    tap-and-hold then move = drag, two fingers = scroll.
+ * Full-screen host for [RemotePcPanel]. Home embeds the same panel under its
+ * "Mirror desktop" mode; this activity keeps the standalone viewer path working.
  */
 class RemotePcActivity : AppCompatActivity() {
 
-    private lateinit var status: TextView
-    private lateinit var remoteView: PcRemoteView
-    private lateinit var modeBtn: TextView
-    private lateinit var input: EditText
-    private lateinit var sendBtn: TextView
-
-    private val handler = Handler(Looper.getMainLooper())
-    private val decoder = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "lynko-pc-frame-decode").apply { isDaemon = true }
-    }
-    private val decoding = AtomicBoolean(false)
-    private var sessionActive = false
-    private var everStarted = false
-    private var destroyed = false
-
-    private val frameListener: (ByteArray) -> Unit = remoteFrame@{ bytes ->
-        if (!decoding.compareAndSet(false, true)) return@remoteFrame
-        decoder.execute {
-            val bmp = try {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Throwable) {
-                null
-            }
-            if (bmp == null) {
-                decoding.set(false)
-                return@execute
-            }
-            handler.post {
-                if (!destroyed) {
-                    remoteView.setFrame(bmp)
-                    decoding.set(false)
-                }
-            }
-        }
-    }
-
-    private val stateListener: (String, String) -> Unit = { event, msg ->
-        handler.post {
-            if (destroyed) return@post
-            when (event) {
-                "started" -> {
-                    sessionActive = true
-                    everStarted = true
-                    status.text = Loc.t("phone", "pc_remote_live")
-                    status.setTextColor(ACCENT)
-                }
-                "stopped" -> {
-                    sessionActive = false
-                    status.text = Loc.t("phone", "pc_remote_stopped")
-                    status.setTextColor(DIM)
-                }
-                "error" -> {
-                    // A start failure leaves no running session; an input error
-                    // (e.g. input disabled on the PC) must not make Done skip the
-                    // stop request for a server that is still alive.
-                    if (!everStarted) sessionActive = false
-                    status.text = msg.ifBlank { Loc.t("phone", "pc_remote_failed") }
-                    status.setTextColor(Color.parseColor("#ff6b6b"))
-                }
-            }
-        }
-    }
-
-    private val linkWatch = object : Runnable {
-        override fun run() {
-            if (destroyed) return
-            if (!PhoneState.link && sessionActive) {
-                sessionActive = false
-                status.text = Loc.t("phone", "pc_remote_disconnected")
-                status.setTextColor(Color.parseColor("#ff6b6b"))
-            }
-            handler.postDelayed(this, 1000)
-        }
-    }
+    private var panel: RemotePcPanel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeMode.apply(this)
@@ -129,120 +51,15 @@ class RemotePcActivity : AppCompatActivity() {
             finish()
             return
         }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-        }
-
-        // Top bar: live status + Done. Kept narrow so the screen gets the height.
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#0e0e0e"))
-            setPadding(dp(14), dp(6), dp(8), dp(6))
-        }
-        status = TextView(this).apply {
-            text = Loc.t("phone", "pc_remote_connecting")
-            textSize = 14f
-            setTextColor(DIM)
-            maxLines = 1
-        }
-        top.addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val done = TextView(this).apply {
-            text = Loc.t("phone", "pc_remote_done")
-            textSize = 15f
-            setTextColor(ACCENT)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setOnClickListener {
-                Haptics.tap(it)
-                finish()
-            }
-        }
-        top.addView(done)
-        root.addView(top, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        remoteView = PcRemoteView(this)
-        remoteView.onDisconnected = {
-            sessionActive = false
-            status.text = Loc.t("phone", "pc_remote_disconnected")
-            status.setTextColor(Color.parseColor("#ff6b6b"))
-        }
-        root.addView(remoteView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        // Bottom controls: mode switch, text entry for the PC, send.
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#0e0e0e"))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        modeBtn = TextView(this).apply {
-            textSize = 13f
-            setTextColor(ACCENT)
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            setOnClickListener {
-                Haptics.tap(it)
-                remoteView.modeTrackpad = !remoteView.modeTrackpad
-                updateModeLabel()
-            }
-        }
-        bottom.addView(modeBtn)
-        input = EditText(this).apply {
-            hint = Loc.t("phone", "pc_remote_type_hint")
-            setHintTextColor(Color.parseColor("#7a7a7a"))
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            setSingleLine(true)
-            setBackgroundColor(Color.TRANSPARENT)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    sendTyped()
-                    true
-                } else false
-            }
-        }
-        bottom.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        sendBtn = TextView(this).apply {
-            text = Loc.t("phone", "pc_remote_send")
-            textSize = 13f
-            setTextColor(ACCENT)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            setOnClickListener {
-                Haptics.tap(it)
-                sendTyped()
-            }
-        }
-        bottom.addView(sendBtn)
-        root.addView(bottom, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        setContentView(root)
-        updateModeLabel()
-        PcRemoteSession.setListeners(frameListener, stateListener)
-
-        // Ask the desktop to start (or re-attach to) the remote session.
-        val svc = LinkService.instance
-        if (svc != null && svc.sendToDesktop("pc_remote_start", JSONObject())) {
-            status.text = Loc.t("phone", "pc_remote_connecting")
-        } else {
-            status.text = Loc.t("phone", "pc_remote_disconnected")
-            status.setTextColor(Color.parseColor("#ff6b6b"))
-        }
-        handler.postDelayed(linkWatch, 1000)
+        val host = RemotePcPanel(this, showDone = true) { finish() }
+        panel = host
+        setContentView(host)
+        host.startSession()
     }
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Manifest handles orientation without recreating; the custom view
-        // recomputes its letterboxed image rect on the next layout pass.
-        remoteView.requestLayout()
+        panel?.onConfigurationChanged()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -262,54 +79,20 @@ class RemotePcActivity : AppCompatActivity() {
             )
     }
 
-    private fun updateModeLabel() {
-        modeBtn.text = if (remoteView.modeTrackpad) Loc.t("phone", "pc_remote_trackpad")
-        else Loc.t("phone", "pc_remote_touch")
-        modeBtn.setBackgroundResource(R.drawable.btn_outline)
-    }
-
-    private fun sendTyped() {
-        val text = input.text?.toString().orEmpty()
-        if (text.isEmpty()) return
-        val ok = PcRemoteSession.sendInput(JSONObject().put("type", "text").put("text", text))
-        if (ok) input.setText("") else {
-            status.text = Loc.t("phone", "pc_remote_disconnected")
-            status.setTextColor(Color.parseColor("#ff6b6b"))
-        }
-    }
-
     override fun onStop() {
         super.onStop()
         // Leaving the viewer (Home, task switch, screen off) must end remote
         // control rather than leaving the PC capturing/streaming in the
         // background. Rotation is handled via configChanges and does not stop.
         if (!isChangingConfigurations) {
-            if (sessionActive) {
-                LinkService.instance?.sendToDesktop("pc_remote_stop", JSONObject())
-                sessionActive = false
-            }
+            panel?.stopSession()
             if (!isFinishing) finish()
         }
     }
 
     override fun onDestroy() {
-        destroyed = true
-        handler.removeCallbacksAndMessages(null)
-        PcRemoteSession.clearListeners()
-        // Release any button held by the view before the socket goes.
-        remoteView.releaseForFinish()
-        if (isFinishing && sessionActive) {
-            LinkService.instance?.sendToDesktop("pc_remote_stop", JSONObject())
-        }
-        decoder.shutdownNow()
+        panel?.destroy()
         super.onDestroy()
-    }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
-
-    companion object {
-        private val ACCENT = Color.parseColor("#f5a623")
-        private val DIM = Color.parseColor("#9a9a9a")
     }
 }
 
@@ -388,6 +171,15 @@ class PcRemoteView(context: Context) : View(context) {
         frame = bmp
         if (old != null && !old.isRecycled && old !== bmp) old.recycle()
         recomputeRect()
+        invalidate()
+    }
+
+    /** Drop the last streamed frame so a stopped session leaves no stale image. */
+    fun clearFrame() {
+        val old = frame
+        frame = null
+        if (old != null && !old.isRecycled) old.recycle()
+        imageRect.setEmpty()
         invalidate()
     }
 
