@@ -164,6 +164,11 @@ Check that both devices are on the same subnet and that the phone's Wi-Fi allows
 </details>
 
 <details>
+<summary><b>The phone never shows up — can I enter its IP?</b></summary>
+Yes. Open Lynko on the phone: its Home screen shows the 4-digit PIN next to the phone's Wi-Fi IPv4 address (e.g. <code>192.168.1.42</code>). On the desktop's Devices tab, type that address into <b>Pair by IP address</b> and press <b>Pair by IP</b>, then enter the PIN when asked. It uses the same pairing and link as mDNS discovery, so mirroring and control work the same. You need both devices on the same Wi-Fi; AP isolation still blocks the connection.
+</details>
+
+<details>
 <summary><b>Nothing responds to clicks</b></summary>
 The accessibility service must stay enabled. MIUI, ColorOS and similar skins sometimes revoke it after an update — reopen the phone app and confirm every checklist item is green.
 </details>
