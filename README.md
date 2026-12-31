@@ -165,7 +165,7 @@ Check that both devices are on the same subnet and that the phone's Wi-Fi allows
 
 <details>
 <summary><b>The phone never shows up — can I enter its IP?</b></summary>
-Yes. Open Lynko on the phone: its Home screen shows the 4-digit PIN next to the phone's Wi-Fi IPv4 address (e.g. <code>192.168.1.42</code>). On the desktop's Devices tab, type that address into <b>Pair by IP address</b> and press <b>Pair by IP</b>, then enter the PIN when asked. It uses the same pairing and link as mDNS discovery, so mirroring and control work the same. You need both devices on the same Wi-Fi; AP isolation still blocks the connection.
+Yes. Open Lynko on the phone: its Home screen shows the 4-digit PIN next to the phone's Wi-Fi IPv4 address (e.g. <code>192.168.1.42</code>). On the desktop's Devices tab, type that address into <b>Pair by IP address</b> and press <b>Pair by IP</b>, then enter the PIN when asked. It uses the same pairing and link as mDNS discovery, so mirroring and control work the same. You need both devices on the same Wi-Fi; AP isolation still blocks the connection. As with any Android screen capture, the lock screen and secure keypads show black in the mirror.
 </details>
 
 <details>
