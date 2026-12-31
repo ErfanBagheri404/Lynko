@@ -741,6 +741,25 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
 
   const [checkingPair, setCheckingPair] = useState<string | null>(null);
   const [pairUnavailable, setPairUnavailable] = useState<string | null>(null);
+  // Manual fallback for networks where mDNS never reaches the desktop (guest
+  // Wi-Fi / AP isolation) or where USB is not an option: the phone shows its
+  // Wi-Fi IP on its Home screen, the user types it here and we go straight to
+  // the normal pairing / connect path.
+  const [ipInput, setIpInput] = useState("");
+  const [addingIp, setAddingIp] = useState(false);
+  const pairByIp = async () => {
+    const address = ipInput.trim();
+    if (!address || addingIp) return;
+    setAddingIp(true);
+    setPairUnavailable(null);
+    try {
+      const d = await api.invoke<Device>("add_device_by_address", { address });
+      setIpInput("");
+      if (d.paired) await connect(d); else await pair(d);
+    } catch (e) {
+      toast(tr(lang, "toasts", "pair_failed").replace("{e}", String(e)), "err");
+    } finally { setAddingIp(false); }
+  };
   const pair = async (d: Device) => {
     if (checkingPair) return;
     setCheckingPair(d.id);
@@ -880,6 +899,28 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
               ))}
             </div>
           )}
+
+          <div className="card">
+            <h2>{T("ip_title")}</h2>
+            <p className="desc">{T("ip_desc")}</p>
+            <div className="ip-row">
+              <input
+                className="ip-field"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={T("ip_title")}
+                placeholder="192.168.1.42"
+                value={ipInput}
+                onChange={(e) => setIpInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") pairByIp(); }}
+              />
+              <button className="btn sm primary" disabled={addingIp || !ipInput.trim()} onClick={pairByIp}>
+                {addingIp ? T("checking") : T("ip_pair")}
+              </button>
+            </div>
+          </div>
 
           <div className="card">
             <h2>{T("first_time")}</h2>
