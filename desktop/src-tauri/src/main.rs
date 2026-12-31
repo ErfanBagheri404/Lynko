@@ -335,10 +335,39 @@ fn start_discovery(app: AppHandle) {
                         .map(|p| Capabilities::from_txt(p.val_str()))
                         .unwrap_or_default();
                     let id = info.get_fullname().to_string();
-                    state.discovered.lock().unwrap().insert(
-                        id.clone(),
-                        Device { id, name, address, caps, paired: false, online: true, linked: false },
-                    );
+                    // A phone that was paired by IP (mDNS did not reach us
+                    // then) must not show up twice once its advertisement
+                    // arrives: move that pairing onto the mDNS id. Skip while
+                    // the IP entry is the live link target — the link handle
+                    // still points at the old id.
+                    let ip_id = format!("ip:{address}");
+                    let migrate = state.link.lock().unwrap().as_ref()
+                        .map(|h| h.device_id != ip_id).unwrap_or(true);
+                    let mut pairs_changed = false;
+                    {
+                        let mut disc = state.discovered.lock().unwrap();
+                        disc.insert(
+                            id.clone(),
+                            Device { id: id.clone(), name: name.clone(), address: address.clone(), caps: caps.clone(), paired: false, online: true, linked: false },
+                        );
+                        if migrate {
+                            let mut paired = state.paired.lock().unwrap();
+                            if let Some(mut d) = paired.remove(&ip_id) {
+                                d.id = id.clone();
+                                d.name = name.clone();
+                                d.address = address.clone();
+                                d.caps = caps.clone();
+                                paired.insert(id.clone(), d);
+                                disc.remove(&ip_id);
+                                pairs_changed = true;
+                            }
+                        }
+                    }
+                    if pairs_changed {
+                        if let Some(app) = state.app.lock().unwrap().as_ref() {
+                            save_pairs(app, &state.paired.lock().unwrap());
+                        }
+                    }
                     state.emit_devices();
                 }
                 Ok(ServiceEvent::ServiceRemoved(_, fullname)) => {
@@ -1412,6 +1441,79 @@ fn protocol_info() -> serde_json::Value {
 #[tauri::command]
 fn list_devices(state: State<'_, LynkoState>) -> Vec<Device> {
     state.merged()
+}
+
+/// Normalise what the user typed in "Pair by IP" to a bare IPv4 address.
+/// Accepts `192.168.1.42`, `192.168.1.42:7912`, or a pasted
+/// `http://192.168.1.42:7912/` — rejects anything else (hostnames, other
+/// ports, IPv6) so a typo can never make the desktop POST the pairing PIN to
+/// some unrelated service on the network.
+fn normalize_phone_ip(input: &str) -> Option<String> {
+    let mut s = input.trim();
+    for prefix in ["http://", "https://", "ws://", "wss://"] {
+        if let Some(rest) = s.strip_prefix(prefix) { s = rest; break; }
+    }
+    let s = s.split(['/', '?', '#']).next().unwrap_or("").trim();
+    let host = match s.rsplit_once(':') {
+        Some((h, port)) => {
+            if port.parse::<u16>().ok() == Some(PAIR_PORT) { h } else { return None; }
+        }
+        None => s,
+    };
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() != 4 { return None; }
+    let ok = parts.iter().all(|p| {
+        !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit())
+            && !(p.len() > 1 && p.starts_with('0'))
+            && p.parse::<u16>().map(|n| n <= 255).unwrap_or(false)
+    });
+    if !ok || host == "0.0.0.0" { return None; }
+    Some(host.to_string())
+}
+
+/// Manual fallback for networks where mDNS does not reach the desktop (guest
+/// Wi-Fi, AP isolation, some VPNs) or when USB/ADB is not available: the user
+/// types the IP shown on the phone's Home screen and we turn it into a normal
+/// device entry, so pairing and the link use the exact same code paths.
+#[tauri::command]
+async fn add_device_by_address(state: State<'_, LynkoState>, address: String) -> Result<Device, String> {
+    let ip = normalize_phone_ip(&address)
+        .ok_or_else(|| "enter the phone's Wi-Fi IPv4 address, e.g. 192.168.1.42".to_string())?;
+
+    // Already known (mDNS, USB forward or an earlier IP entry) at this
+    // address — hand back the existing entry instead of adding a duplicate.
+    if let Some(d) = state.discovered.lock().unwrap().values().find(|d| d.address == ip).cloned() {
+        return Ok(d);
+    }
+    // A paired phone whose mDNS advertisement vanished: bring it back under
+    // its own id so the cached credentials keep working. Clone out of the
+    // guard first — holding the `paired` lock across emit_devices() would
+    // deadlock, because merged() takes discovered → paired.
+    let paired_match = state.paired.lock().unwrap().values().find(|d| d.address == ip).cloned();
+    if let Some(d) = paired_match {
+        state.discovered.lock().unwrap().insert(d.id.clone(), d.clone());
+        state.emit_devices();
+        return Ok(d);
+    }
+    // New phone: only accept an address where the Lynko pairing handler
+    // answers, so a mistyped IP fails here instead of inside the PIN modal.
+    if !pairing_service_ready(&ip).await {
+        return Err(format!(
+            "no Lynko phone answered at {ip} — check the IP on the phone's Home screen and that both devices are on the same Wi-Fi"
+        ));
+    }
+    let device = Device {
+        id: format!("ip:{ip}"),
+        name: ip.clone(),
+        address: ip,
+        caps: Capabilities::default(),
+        paired: false,
+        online: true,
+        linked: false,
+    };
+    state.discovered.lock().unwrap().insert(device.id.clone(), device.clone());
+    state.emit_devices();
+    Ok(device)
 }
 
 /// Reveal a received file in the OS file manager. Uses the platform's own
@@ -2537,6 +2639,7 @@ fn main() {
             protocol_info,
             app_version,
             list_devices,
+            add_device_by_address,
             desktop_name,
             reveal_path,
             pair_device,
@@ -2660,6 +2763,26 @@ mod tests {
     fn hello_frame_escapes_hostile_alias_names() {
         let v: serde_json::Value = serde_json::from_str(&hello_frame(r#"My "PC"\x"#)).unwrap();
         assert_eq!(v["d"]["alias"], r#"My "PC"\x"#);
+    }
+
+    #[test]
+    fn phone_ip_accepts_bare_and_pasted_addresses() {
+        assert_eq!(normalize_phone_ip("192.168.1.42").as_deref(), Some("192.168.1.42"));
+        assert_eq!(normalize_phone_ip(" 192.168.1.42 ").as_deref(), Some("192.168.1.42"));
+        assert_eq!(normalize_phone_ip("192.168.1.42:7912").as_deref(), Some("192.168.1.42"));
+        assert_eq!(normalize_phone_ip("http://192.168.1.42:7912/").as_deref(), Some("192.168.1.42"));
+        assert_eq!(normalize_phone_ip("10.0.2.16").as_deref(), Some("10.0.2.16"));
+    }
+
+    #[test]
+    fn phone_ip_rejects_non_addresses_and_other_ports() {
+        for bad in [
+            "", "phone.local", "192.168.1", "192.168.1.256", "192.168.1.42:7913",
+            "192.168.01.42", "http://example.com", "0.0.0.0", "192.168.1.42 evil",
+            "fe80::1", "-1.2.3.4", "192.168.1.42:80",
+        ] {
+            assert_eq!(normalize_phone_ip(bad), None, "should reject {bad:?}");
+        }
     }
 }
 
