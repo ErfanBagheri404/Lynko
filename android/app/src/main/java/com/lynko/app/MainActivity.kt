@@ -507,7 +507,12 @@ class MainActivity : AppCompatActivity() {
                 startBtn.text = Loc.t("phone", "stop")
                 startBtn.isEnabled = true
                 pinText.visibility = View.VISIBLE
-                pinText.text = Loc.t("phone", "pin").replace("{pin}", pin)
+                // Show the LAN IPv4 next to the PIN: on networks where mDNS
+                // does not reach the desktop (guest Wi-Fi, AP isolation, some
+                // VPNs) the desktop's "Pair by IP address" needs this address.
+                val ip = localIp()
+                val label = Loc.t("phone", "pin").replace("{pin}", pin)
+                pinText.text = if (ip.isEmpty()) label else "$label · $ip"
             }
             else -> {
                 statusDot.setBackgroundResource(R.drawable.dot_idle)
@@ -824,4 +829,13 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, Loc.t("phone", "notif_denied_toast"), Toast.LENGTH_LONG).show()
         }
     }
+
+    /** This device's LAN IPv4 (first non-loopback IPv4), same as ShareTabView. */
+    private fun localIp(): String = try {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { !it.isLoopbackAddress && it.address.size == 4 }
+            ?.hostAddress ?: ""
+    } catch (_: Exception) { "" }
 }
