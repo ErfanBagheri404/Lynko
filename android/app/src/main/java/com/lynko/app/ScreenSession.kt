@@ -69,22 +69,66 @@ class ScreenSession(
     private var density = (metrics.densityDpi * scaleToDisplay).toInt().coerceAtLeast(120)
     private var lastFrameAt = 0L
     @Volatile private var jpegQuality = 65
-    private var drops = 0
 
     /** Capture-width target the desktop asked for (0 = keep the 540p default). */
     @Volatile private var requestedMaxWidth = 0
     /** JPEG quality ceiling the desktop asked for (0 = keep 65). The
-     *  adaptive backoff may still step below it under link pressure. */
+     *  adaptive ladder may step below it under link pressure, never above. */
     @Volatile private var requestedQuality = 0
 
-    /** Adaptive frame pacing. 33ms = 30fps target on a healthy LAN; the
-     *  old fixed 66ms cap made every mirror 15fps by construction. On any
-     *  send-side drop (link saturated) the interval backs off toward 66ms
-     *  so a congested link degrades to smooth-15 rather than stutter-and-
-     *  queue; it recovers one step per clean second. */
+    /** Adaptive link ladder, adapted to Lynko's JPEG path from the tiered
+     *  adaptive controller Another runs on its desktop (`useAdaptiveBitrate`):
+     *  Zfinix/another is MIT-licensed (https://github.com/Zfinix/another) —
+     *  only the tier/backoff idea is adapted here, the implementation below is
+     *  rewritten for Lynko's JPEG + latest-wins pipeline, no Another code copied.
+     *  The user's preset is the ceiling; under sustained send pressure the
+     *  session steps down one tier at a time — JPEG quality first (free, live),
+     *  then the frame-rate cap (live), and only last the capture width (surface
+     *  rebuilt on the SAME MediaProjection, so no reconnect and no new consent).
+     *  Recovery walks back up after a stable window, with a cooldown after
+     *  every change and an exponential block on a tier that failed right after
+     *  an upgrade — the same anti-flap rules, with drop counts standing in for
+     *  decoder lag/queue size (JPEG has no decode backlog: frames are coalesced
+     *  before they are sent, so a replaced frame is the pressure signal). */
+    private class Tier(val qualityDrop: Int, val maxFps: Int, val widthScale: Float)
+    private val tiers = arrayOf(
+        Tier(0, 30, 1f),
+        Tier(10, 30, 1f),
+        Tier(18, 24, 1f),
+        Tier(25, 24, 0.75f),
+        Tier(30, 15, 0.75f),
+        Tier(35, 15, 0.5f),
+    )
+    /** 1-second samples with at least this many replaced frames count as
+     *  pressure; a sample this heavy is "severe" and steps two tiers at once. */
+    private val DEGRADED_DROPS_PER_SEC = 2
+    private val SEVERE_DROPS_PER_SEC = 8
+    private val DEGRADED_SAMPLES = 2
+    private val STABLE_SAMPLES = 10
+    /** An idle screen still emits ~1 frame/s; that is not evidence the link
+     *  can carry a full-rate stream, so only samples at or above this send
+     *  rate count toward recovery (otherwise an idle phone climbs back to the
+     *  top tier and the next swipe slams into the same congested link). */
+    private val STABLE_MIN_SENDS_PER_SEC = 3
+    private val DOWNGRADE_COOLDOWN_MS = 3_000L
+    private val UPGRADE_COOLDOWN_MS = 5_000L
+    private val FAILED_UPGRADE_WINDOW_MS = 15_000L
+    private val BLOCK_MIN_MS = 30_000L
+    private val BLOCK_MAX_MS = 300_000L
+
+    private val adaptLock = Any()
+    @Volatile private var tierIndex = 0
     @Volatile private var frameIntervalMs = 33L
-    private var cleanFrames = 0
-    private var lastAdaptAt = 0L
+    private var windowStart = 0L
+    private var windowDrops = 0
+    private var windowSends = 0
+    private var degradedSamples = 0
+    private var stableSamples = 0
+    private var lastChangeAt = 0L
+    private var lastUpgradeAt = 0L
+    private var blockedTier = -1
+    private var blockedUntil = 0L
+    private var blockMs = BLOCK_MIN_MS
 
     // Reused per frame — zero steady-state allocation, no GC churn. Sized
     // from the CURRENT width, so a size change rebuilds them (a JPEG-quality
@@ -97,40 +141,133 @@ class ScreenSession(
     private var packedBuffer: java.nio.ByteBuffer? = null
     private val baos = ByteArrayOutputStream(256 * 1024)
 
-    /** Backpressure feedback from LinkService: when frames are being dropped
-     *  on the send side, step JPEG quality down until the link drains.
-     *
-     *  Deliberately does NOT touch frameIntervalMs. Slowing the pacing looked
-     *  like congestion control but it IS the "back and forth": a drop pushed
-     *  the rate 33→66ms (15fps) and noteClean only gave back 6ms per SECOND,
-     *  so the mirror visibly pumped between 30 and 15fps for seconds after
-     *  every burst. Dropping a frame is already free — the link is
-     *  latest-wins, nothing queues — so the only lever that actually
-     *  reduces bytes (and therefore drops) is the encoder. */
-    fun noteDrop() {
-        drops++
-        if (drops % 2 == 0 && jpegQuality > 50) jpegQuality -= 10
-    }
-
-    /** JPEG quality ceiling: the desktop's preset wins, otherwise the
-     *  tuned 65 default. The adaptive backoff may dip BELOW this under link
-     *  pressure but must never recover ABOVE it — otherwise an eco preset
-     *  would silently drift back up to 65. */
+    /** JPEG quality ceiling: the desktop's preset wins, otherwise the tuned 65
+     *  default. The adaptive ladder only ever dips BELOW this. */
     private fun qualityCeiling() = if (requestedQuality > 0) requestedQuality else 65
 
-    /** Called after a frame goes through cleanly — recovers pacing toward
-     *  30fps one step per clean second (no thrash: one step per second max,
-     *  decided by wall clock, not per frame). */
-    fun noteClean() {
+    private fun qualityForTier(i: Int): Int {
+        val ceiling = qualityCeiling()
+        // requestedQuality may legally be 30; never pass min > max to coerceIn.
+        return (ceiling - tiers[i].qualityDrop).coerceIn(minOf(30, ceiling), ceiling)
+    }
+
+    /** Base capture width for the current tier: preset target × tier scale. */
+    private fun tierBaseWidth(): Int {
+        val base = if (requestedMaxWidth > 0) requestedMaxWidth else 540
+        return (base * tiers[tierIndex].widthScale).toInt().coerceAtLeast(360)
+    }
+
+    /** Capture size/density for a width target. Width is clamped to >=360 but
+     *  height always follows the panel's real aspect ratio — the old separate
+     *  `height.coerceAtLeast(720)` stretched narrow adaptive tiers vertically
+     *  (e.g. 360x720 on a 0.449-aspect phone) and would also squash landscape. */
+    private fun resolveDims(targetWidth: Int): Triple<Int, Int, Int> {
+        val real = ScreenSize.size(context)
+        val scale = (targetWidth / real.x.toFloat()).coerceAtMost(1f)
+        val w = (real.x * scale).toInt().coerceAtLeast(360)
+        val s = w / real.x.toFloat()
+        val h = (real.y * s).toInt().coerceAtLeast(1)
+        val d = (metrics.densityDpi * s).toInt().coerceAtLeast(120)
+        return Triple(w, h, d)
+    }
+
+    /** Backpressure feedback from LinkService: a newly captured frame replaced
+     *  an unsent one in the latest-wins mailbox. Counted into 1-second samples. */
+    fun noteDrop() = noteSample(dropped = true)
+
+    /** A frame left every socket's writer queue cleanly. */
+    fun noteClean() = noteSample(dropped = false)
+
+    private fun noteSample(dropped: Boolean) {
         val now = System.currentTimeMillis()
-        if (now - lastAdaptAt >= 1000L) {
-            lastAdaptAt = now
-            if (frameIntervalMs > 33L) frameIntervalMs -= 6L
-            if (jpegQuality < qualityCeiling()) {
-                jpegQuality = (jpegQuality + 5).coerceAtMost(qualityCeiling())
+        synchronized(adaptLock) {
+            if (dropped) windowDrops++ else windowSends++
+            if (windowStart == 0L) { windowStart = now; return }
+            if (now - windowStart < 1000L) return
+            windowStart = now
+            val drops = windowDrops
+            val sends = windowSends
+            windowDrops = 0
+            windowSends = 0
+            // No traffic (capture paused / screen idle with no new frames):
+            // neither pressure nor stability evidence.
+            if (drops == 0 && sends == 0) return
+            val current = tierIndex
+            val severe = drops >= SEVERE_DROPS_PER_SEC
+            val degraded = severe || drops >= DEGRADED_DROPS_PER_SEC
+            if (degraded) {
+                stableSamples = 0
+                degradedSamples++
+                if (now - lastChangeAt < DOWNGRADE_COOLDOWN_MS) return
+                val steps = when {
+                    severe -> 2
+                    degradedSamples >= DEGRADED_SAMPLES -> 1
+                    else -> return
+                }
+                // Higher index = lower quality tier.
+                val target = (current + steps).coerceAtMost(tiers.size - 1)
+                if (target == current) return
+                if (lastUpgradeAt > 0 && now - lastUpgradeAt < FAILED_UPGRADE_WINDOW_MS) {
+                    // The tier we just upgraded into did not hold: keep it
+                    // blocked for a while and back off the block further on
+                    // every failure.
+                    blockedTier = current
+                    blockedUntil = now + blockMs
+                    blockMs = (blockMs * 2).coerceAtMost(BLOCK_MAX_MS)
+                    lastUpgradeAt = 0L
+                }
+                applyTierLocked(target, now, drops, sends)
+            } else if (drops == 0 && sends >= STABLE_MIN_SENDS_PER_SEC) {
+                degradedSamples = 0
+                stableSamples++
+                if (stableSamples >= STABLE_SAMPLES && now - lastChangeAt >= UPGRADE_COOLDOWN_MS) {
+                    // Walk back up one tier (lower index). If that tier already
+                    // failed right after an upgrade, wait out its block instead
+                    // of skipping past it into an even heavier tier.
+                    val candidate = current - 1
+                    val blocked = candidate >= 0 && blockedTier == candidate && now < blockedUntil
+                    if (candidate >= 0 && !blocked) {
+                        lastUpgradeAt = now
+                        applyTierLocked(candidate, now, drops, sends)
+                    }
+                }
+            } else if (drops == 0) {
+                // Quiet wire (static screen, ~1 frame/s): no pressure, but too
+                // little traffic to call the link healthy — hold the tier.
+                degradedSamples = 0
+                stableSamples = 0
+            } else {
+                // 1 drop in a sample: neither degraded nor stable — hold.
+                degradedSamples = 0
+                stableSamples = 0
             }
         }
-        cleanFrames++
+    }
+
+    /** Caller holds [adaptLock]. [drops]/[sends] are the sample that triggered it. */
+    private fun applyTierLocked(target: Int, now: Long, drops: Int, sends: Int) {
+        val prev = tiers[tierIndex]
+        tierIndex = target
+        val t = tiers[target]
+        frameIntervalMs = (1000L / t.maxFps).coerceAtLeast(33L)
+        jpegQuality = qualityForTier(target)
+        lastChangeAt = now
+        degradedSamples = 0
+        stableSamples = 0
+        Log.i(
+            "lynko",
+            "adaptive tier $target/${tiers.size - 1} q=$jpegQuality pacing=${frameIntervalMs}ms " +
+                "widthScale=${t.widthScale} (drops=$drops sends=$sends/sec)"
+        )
+        if (t.widthScale != prev.widthScale) {
+            // Width is the one knob the capture surface cannot change live:
+            // rebuild on the frame handler thread, projection token stays alive.
+            handler?.post {
+                if (!running) return@post
+                val (w, h, _) = resolveDims(tierBaseWidth())
+                if (w != width || h != height) safeBuild("adaptive")
+            }
+        }
     }
 
     private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
@@ -178,40 +315,45 @@ class ScreenSession(
 
     private fun applyQualityLive(maxWidth: Int, quality: Int) {
         if (maxWidth <= 0 && quality <= 0) return
-        if (maxWidth > 0) requestedMaxWidth = maxWidth.coerceIn(360, 2160)
-        if (quality > 0) {
-            requestedQuality = quality.coerceIn(30, 100)
-            // JPEG quality is a per-compress argument: the very next frame
-            // uses it. Applying it here instead of rebuilding means a preset
-            // change no longer tears down the ImageReader/VirtualDisplay
-            // surface and freezes the mirror for a rebuild.
-            jpegQuality = requestedQuality
+        synchronized(adaptLock) {
+            if (maxWidth > 0) requestedMaxWidth = maxWidth.coerceIn(360, 2160)
+            if (quality > 0) requestedQuality = quality.coerceIn(30, 100)
+            // A user preset is a fresh starting ceiling: leave any adaptive
+            // backoff and its anti-flap state behind. JPEG quality is a
+            // per-compress argument, so the next frame uses it immediately
+            // without tearing down ImageReader/VirtualDisplay.
+            tierIndex = 0
+            frameIntervalMs = 33L
+            jpegQuality = qualityForTier(0)
+            degradedSamples = 0
+            stableSamples = 0
+            lastUpgradeAt = 0L
+            lastChangeAt = System.currentTimeMillis()
+            blockedTier = -1
+            blockedUntil = 0L
+            blockMs = BLOCK_MIN_MS
         }
         // Width-only presets still need a rebuild (the capture surface has to
         // change), but only when the resolved dimensions actually changed.
         if (maxWidth <= 0) return
         handler?.post {
             if (!running) return@post
-            val real = ScreenSize.size(context)
-            val target = if (requestedMaxWidth > 0) requestedMaxWidth else 540
-            val scale = (target / real.x.toFloat()).coerceAtMost(1f)
-            val w = (real.x * scale).toInt().coerceAtLeast(360)
-            val h = (real.y * scale).toInt().coerceAtLeast(720)
+            val (w, h, _) = resolveDims(tierBaseWidth())
             if (w != width || h != height) safeBuild("quality")
         }
     }
 
-    /** Resolve the effective capture size: the desktop's capture width wins,
-     *  otherwise the tuned 540p default. Re-reads the panel size every time
-     *  so a mid-mirror rotation lands on the new aspect ratio. */
+    /** Resolve the effective capture size: the desktop's preset times the
+     *  current adaptive tier scale. Re-reads the panel size every time so a
+     *  mid-mirror rotation lands on the new aspect ratio. */
     private fun applyRequested() {
         realSize = ScreenSize.size(context)
-        val target = if (requestedMaxWidth > 0) requestedMaxWidth else 540
-        scaleToDisplay = (target / realSize.x.toFloat()).coerceAtMost(1f)
-        width = (realSize.x * scaleToDisplay).toInt().coerceAtLeast(360)
-        height = (realSize.y * scaleToDisplay).toInt().coerceAtLeast(720)
-        density = (metrics.densityDpi * scaleToDisplay).toInt().coerceAtLeast(120)
-        if (requestedQuality > 0) jpegQuality = requestedQuality
+        val (w, h, d) = resolveDims(tierBaseWidth())
+        width = w
+        height = h
+        density = d
+        scaleToDisplay = width / realSize.x.toFloat()
+        jpegQuality = qualityForTier(tierIndex)
         rawBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         row = ByteArray(width * 4)
         packedBuffer = null
