@@ -63,7 +63,8 @@
     "share_declined": "डेस्कटॉप पर अस्वीकृत",
     "share_disconnected": "डेस्कटॉप डिस्कनेक्ट हो गया",
     "share_timeout": "स्थानांतरण का समय समाप्त",
-    "share_size_limit": "ज्ञात आकार की स्थानीय फ़ाइल चुनें, 1 GB तक।"
+    "share_size_limit": "ज्ञात आकार की स्थानीय फ़ाइल चुनें, 1 GB तक।",
+    "security_code": "सुरक्षा कोड: {code}"
   },
   "desktop": {
     "nav_devices": "डिवाइस",
@@ -163,6 +164,7 @@
     "replying_to": "जवाब दे रहे हैं",
     "screen_sub": "आपकी फ़ोन स्क्रीन, स्थानीय नियंत्रणों के साथ।",
     "screen_title": "स्क्रीन",
+    "security_code": "सुरक्षा कोड: {code} — पुष्टि करें कि यह फ़ोन से मेल खाता है",
     "status_connected": "कनेक्टेड",
     "stop": "रोकें",
     "stop_audio": "फ़ोन का ऑडियो रोकें",

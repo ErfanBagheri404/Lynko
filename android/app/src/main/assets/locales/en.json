@@ -63,7 +63,8 @@
     "share_declined": "Declined on desktop",
     "share_disconnected": "Desktop disconnected",
     "share_timeout": "Transfer timed out",
-    "share_size_limit": "Choose a local file with known size, up to 1 GB."
+    "share_size_limit": "Choose a local file with known size, up to 1 GB.",
+    "security_code": "Security code: {code}"
   },
   "desktop": {
     "nav_devices": "Devices",
@@ -163,6 +164,7 @@
     "replying_to": "Replying to",
     "screen_sub": "Your phone screen, with local controls.",
     "screen_title": "Screen",
+    "security_code": "Security code: {code} — confirm it matches your phone",
     "status_connected": "Connected",
     "stop": "Stop",
     "stop_audio": "Stop phone audio",

@@ -2,14 +2,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+mod link_tls;
 mod preflight;
+mod qos;
 mod share_receive;
 mod transfer_receive;
 
 use futures_util::{SinkExt, StreamExt};
 use lynko_core::{
-    CallAction, Capabilities, Command, Event, MediaAction, PairRequest, PairResponse,
-    LINK_PORT, PAIR_PORT, PROTOCOL_VERSION, SERVICE_TYPE,
+    CallAction, Capabilities, Command, DiscoveryBeacon, Event, MediaAction, PairRequest,
+    DISCOVERY_PORT, LINK_PORT, PAIR_PORT, PROTOCOL_VERSION, SERVICE_TYPE,
 };
 /// HTTP port of the phone's LocalSend v2.2 transfer server.
 const TRANSFER_PORT: u16 = 53317;
@@ -69,10 +71,11 @@ use mdns_sd::{ServiceDaemon, ServiceEvent};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::Connector;
 
 /// A phone as the UI sees it: discovered, paired, online/offline.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -85,6 +88,14 @@ struct Device {
     online: bool,
     #[serde(default)]
     linked: bool,
+    /// Pinned TLS SPKI fingerprint (lowercase hex SHA-256), recorded from the
+    /// certificate presented on the wire at pairing time. Empty for devices
+    /// paired before TLS pinning existed — they must be paired again.
+    #[serde(default)]
+    fingerprint: String,
+    /// Last mDNS/UDP sighting, used to expire the UDP discovery fallback.
+    #[serde(skip)]
+    last_seen: Option<Instant>,
 }
 
 /// Handle to the live control link (one phone at a time in v1).
@@ -92,7 +103,7 @@ struct LinkHandle {
     device_id: String,
     device_name: String,
     device_address: String,
-    tx: tokio_mpsc::Sender<Message>,
+    tx: qos::QosSender,
     alive: Arc<AtomicBool>,
 }
 
@@ -137,6 +148,11 @@ impl LynkoState {
               if let Some(p) = paired.get(k) {
                   d.paired = true;
                   d.caps = p.caps.clone();
+                  // Never let an unauthenticated discovery hint replace the
+                  // certificate pin recorded at pairing time.
+                  if !p.fingerprint.is_empty() {
+                      d.fingerprint = p.fingerprint.clone();
+                  }
               }
               out.insert(k.clone(), d);
           }
@@ -185,6 +201,8 @@ fn usb_device_entry(serial: &str, model: &str) -> Device {
         paired: false,
         online: true,
         linked: false,
+        fingerprint: String::new(),
+        last_seen: None,
     }
 }
 
@@ -301,7 +319,11 @@ fn save_pairs(app: &AppHandle, paired: &HashMap<String, Device>) {
 /* discovery — continuous mDNS browser pushing events                  */
 /* ------------------------------------------------------------------ */
 
+const UDP_DISCOVERY_EXPIRY: Duration = Duration::from_secs(15);
+const UDP_BEACON_INTERVAL: Duration = Duration::from_secs(3);
+
 fn start_discovery(app: AppHandle) {
+    start_udp_discovery(app.clone());
     std::thread::spawn(move || {
         let state = app.state::<LynkoState>();
         let mdns = match ServiceDaemon::new() {
@@ -334,20 +356,171 @@ fn start_discovery(app: AppHandle) {
                         .or_else(|| info.get_property("caps"))
                         .map(|p| Capabilities::from_txt(p.val_str()))
                         .unwrap_or_default();
+                    let fingerprint = info
+                        .get_property("fp")
+                        .map(|p| p.val_str().trim().to_ascii_lowercase())
+                        .filter(|fp| fp.len() == 64 && fp.chars().all(|c| c.is_ascii_hexdigit()))
+                        .unwrap_or_default();
                     let id = info.get_fullname().to_string();
                     state.discovered.lock().unwrap().insert(
                         id.clone(),
-                        Device { id, name, address, caps, paired: false, online: true, linked: false },
+                        Device { id, name, address, caps, paired: false, online: true, linked: false, fingerprint, last_seen: Some(Instant::now()) },
                     );
                     state.emit_devices();
                 }
                 Ok(ServiceEvent::ServiceRemoved(_, fullname)) => {
                     let mut disc = state.discovered.lock().unwrap();
-                    if let Some(d) = disc.get_mut(&fullname) { d.online = false; }
+                    if let Some(d) = disc.get_mut(&fullname) { d.online = false; d.last_seen = None; }
                     drop(disc);
                     state.emit_devices();
                 }
                 Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+    });
+}
+
+/* ------------------------------------------------------------------ */
+/* UDP broadcast discovery fallback — works where mDNS is blocked      */
+/* ------------------------------------------------------------------ */
+
+fn udp_broadcast_targets() -> Vec<std::net::Ipv4Addr> {
+    let mut out = vec![std::net::Ipv4Addr::BROADCAST];
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for iface in interfaces {
+            let if_addrs::IfAddr::V4(v4) = iface.addr else { continue };
+            if v4.ip.is_loopback() || v4.ip.is_link_local() || v4.ip.is_unspecified() {
+                continue;
+            }
+            let target = v4.broadcast.unwrap_or_else(|| {
+                let ip = u32::from(v4.ip);
+                let mask = u32::from(v4.netmask);
+                std::net::Ipv4Addr::from((ip & mask) | !mask)
+            });
+            if !target.is_unspecified() && !target.is_broadcast() && !out.contains(&target) {
+                out.push(target);
+            }
+        }
+    }
+    out
+}
+
+fn upsert_udp_device(state: &LynkoState, beacon: &DiscoveryBeacon, ip: std::net::IpAddr) {
+    let std::net::IpAddr::V4(v4) = ip else { return };
+    let address = v4.to_string();
+    let id = if beacon.mdns_id.is_empty() {
+        format!("udp:{}", beacon.device_id)
+    } else {
+        beacon.mdns_id.clone()
+    };
+    {
+        let mut disc = state.discovered.lock().unwrap();
+        let entry = disc.entry(id.clone()).or_insert_with(|| Device {
+            id,
+            name: beacon.name.clone(),
+            address: address.clone(),
+            caps: Capabilities::default(),
+            paired: false,
+            online: true,
+            linked: false,
+            fingerprint: String::new(),
+            last_seen: None,
+        });
+        entry.name = beacon.name.clone();
+        entry.address = address;
+        entry.online = true;
+        entry.last_seen = Some(Instant::now());
+        if !beacon.caps.is_empty() {
+            entry.caps = Capabilities::from_txt(&beacon.caps);
+        }
+        if !beacon.fp.is_empty() {
+            entry.fingerprint = beacon.fp.to_ascii_lowercase();
+        }
+    }
+    state.emit_devices();
+}
+
+fn expire_udp_devices(state: &LynkoState) {
+    let mut changed = false;
+    {
+        let mut disc = state.discovered.lock().unwrap();
+        for d in disc.values_mut() {
+            if d.online && d.last_seen.is_some_and(|t| t.elapsed() > UDP_DISCOVERY_EXPIRY) {
+                d.online = false;
+                d.last_seen = None;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        state.emit_devices();
+    }
+}
+
+/// Bind the fixed discovery port with address reuse in BOTH directions: phone
+/// and desktop (and the desktop sim used for local testing) must be able to
+/// listen on :7915 at the same time, including on one machine.
+fn udp_discovery_socket() -> std::io::Result<std::net::UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    socket.set_reuse_address(true)?;
+    #[cfg(unix)]
+    let _ = socket.set_reuse_port(true);
+    socket.set_broadcast(true)?;
+    socket.bind(&std::net::SocketAddr::from(([0, 0, 0, 0], DISCOVERY_PORT)).into())?;
+    Ok(socket.into())
+}
+
+/// Listen for phone UDP beacons and broadcast a desktop beacon so phones on
+/// the LAN answer immediately. Runs beside mDNS; either path can populate the
+/// same discovered-device entry (keyed by mDNS fullname).
+fn start_udp_discovery(app: AppHandle) {
+    std::thread::spawn(move || {
+        let state = app.state::<LynkoState>();
+        let socket = match udp_discovery_socket() {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = app.emit("log", serde_json::json!({ "msg": format!("UDP discovery unavailable on :{DISCOVERY_PORT}: {e}") }));
+                return;
+            }
+        };
+        let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
+        let fp = link_tls::load_or_create_identity(&app).map(|i| i.fingerprint).unwrap_or_default();
+        let mut beacon = DiscoveryBeacon::new(
+            "desktop",
+            "lynko-desktop",
+            "desktop._lynko._tcp.local.",
+            &desktop_name(),
+        );
+        beacon.transfer_port = TRANSFER_PORT;
+        beacon.fp = fp;
+        let payload = beacon.to_bytes();
+        let mut last_beacon = Instant::now() - UDP_BEACON_INTERVAL;
+        let mut last_expiry = Instant::now();
+        let mut buf = [0u8; 2048];
+        loop {
+            if last_beacon.elapsed() >= UDP_BEACON_INTERVAL {
+                for target in udp_broadcast_targets() {
+                    let _ = socket.send_to(&payload, (target, DISCOVERY_PORT));
+                }
+                last_beacon = Instant::now();
+            }
+            if last_expiry.elapsed() >= Duration::from_secs(1) {
+                expire_udp_devices(&state);
+                last_expiry = Instant::now();
+            }
+            match socket.recv_from(&mut buf) {
+                Ok((n, src)) => {
+                    if let Some(b) = DiscoveryBeacon::from_bytes(&buf[..n]) {
+                        if b.role == "phone" {
+                            upsert_udp_device(&state, &b, src.ip());
+                        }
+                    }
+                }
                 Err(_) => {}
             }
         }
@@ -366,29 +539,43 @@ fn ws_host(address: &str) -> String {
     }
 }
 
-fn host_url(address: &str, port: u16, path: &str) -> String {
-    format!("http://{}:{}{}", ws_host(address), port, path)
-}
-
-// A USB cable only proves ADB is reachable, not that Lynko has started.
-async fn pairing_service_ready(address: &str) -> bool {
-    let Ok(client) = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build() else { return false; };
-    // GET carries no PIN and cannot approve pairing. The existing server
-    // responds with its typed rejection, proving the pairing handler is live.
-    let Ok(response) = client.get(host_url(address, PAIR_PORT, "/pair")).send().await else { return false; };
-    if !response.status().is_success() { return false; }
-    let Ok(body) = response.json::<serde_json::Value>().await else { return false; };
-    body["ok"] == false && body["error"] == "bad pin"
-}
-
+/// Probe the pairing endpoint over pin-verifying TLS 1.3. GET carries no PIN
+/// and cannot approve pairing; the typed `bad pin` rejection proves the
+/// handler is live.
 #[tauri::command]
-async fn check_pairing_ready(state: State<'_, LynkoState>, device_id: String) -> Result<bool, String> {
+async fn check_pairing_ready(
+    app: AppHandle,
+    state: State<'_, LynkoState>,
+    device_id: String,
+) -> Result<bool, String> {
     let device = state.discovered.lock().unwrap().get(&device_id).cloned().ok_or("Device disconnected")?;
-    Ok(pairing_service_ready(&device.address).await)
+    let identity = link_tls::load_or_create_identity(&app)?;
+    match link_tls::probe_pairing(&device.address, &identity).await {
+        Ok(probe) => Ok(probe.ready),
+        Err(e) => {
+            let _ = app.emit("log", serde_json::json!({ "msg": format!("pairing probe failed: {e}") }));
+            Ok(false)
+        }
+    }
+}
+
+/// Six-digit security code derived from the phone certificate presented over
+/// TLS. The user compares it with the code on the phone before trusting PIN.
+#[tauri::command]
+async fn pairing_code(
+    app: AppHandle,
+    state: State<'_, LynkoState>,
+    device_id: String,
+) -> Result<String, String> {
+    let device = state.discovered.lock().unwrap().get(&device_id).cloned().ok_or("Device disconnected")?;
+    let identity = link_tls::load_or_create_identity(&app)?;
+    let probe = link_tls::probe_pairing(&device.address, &identity).await?;
+    Ok(probe.security_code)
 }
 
 #[tauri::command]
 async fn pair_device(
+    app: AppHandle,
     state: State<'_, LynkoState>,
     device_id: String,
     pin: String,
@@ -400,19 +587,8 @@ async fn pair_device(
     };
 
     let req = PairRequest { protocol_version: PROTOCOL_VERSION, pin, desktop_name };
-    let url = host_url(&device.address, PAIR_PORT, "/pair");
-    let pair: PairResponse = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?
-        .post(&url)
-        .json(&req)
-        .send()
-        .await
-        .map_err(|e| format!("phone unreachable: {e}"))?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let identity = link_tls::load_or_create_identity(&app)?;
+    let (pair, server_fp) = link_tls::post_pair(&device.address, &req, &identity).await?;
 
     if !pair.ok {
         return Err(pair.error.unwrap_or_else(|| "phone rejected pairing".into()));
@@ -422,8 +598,9 @@ async fn pair_device(
     device.paired = true;
     device.caps = pair.capabilities;
     device.name = pair.device_name;
+    // Pin the certificate actually seen on the wire, not a discovery hint.
+    device.fingerprint = server_fp;
 
-    let app = state.app.lock().unwrap().clone().ok_or("app not ready")?;
     { let mut paired = state.paired.lock().unwrap(); paired.insert(device.id.clone(), device.clone()); save_pairs(&app, &paired); }
     state.emit_devices();
     connect_inner(&state, &device.id).ok();
@@ -469,9 +646,17 @@ fn connect_inner(state: &LynkoState, device_id: &str) -> Result<(), String> {
     if !device.online && !device.paired {
         return Err(format!("{} is offline", device.name));
     }
+    // Version 1 pairings had no pinned certificate. Re-pair so the link can
+    // be trusted over TLS 1.3.
+    if device.fingerprint.is_empty() {
+        return Err(format!(
+            "{} was paired before TLS pinning — pair it again to pin its certificate",
+            device.name
+        ));
+    }
 
     let app = state.app.lock().unwrap().clone().ok_or("app not ready")?;
-    let (tx, rx) = tokio_mpsc::channel::<Message>(512);
+    let (tx, rx) = qos::channel();
     let alive = Arc::new(AtomicBool::new(true));
 
     { let mut link = state.link.lock().unwrap(); *link = Some(LinkHandle { device_id: device.id.clone(), device_name: device.name.clone(), device_address: device.address.clone(), tx: tx.clone(), alive: alive.clone() }); }
@@ -479,26 +664,49 @@ fn connect_inner(state: &LynkoState, device_id: &str) -> Result<(), String> {
     let gen = state.link_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = app.emit("log", serde_json::json!({ "msg": format!("link connecting to {} ({})", device.name, device.address) }));
 
-    tauri::async_runtime::spawn(run_link(app.clone(), device, tx, rx, alive.clone(), gen));
+    tauri::async_runtime::spawn(run_link(app.clone(), device, tx.control_tx(), rx, alive.clone(), gen));
     Ok(())
 }
 
 async fn run_link(
     app: AppHandle,
     device: Device,
-    _tx: tokio_mpsc::Sender<Message>,
-    mut rx: tokio_mpsc::Receiver<Message>,
+    control_tx: tokio_mpsc::Sender<Message>,
+    rx: qos::QosReceivers,
     alive: Arc<AtomicBool>,
     gen: u64,
 ) {
     use tauri::{Emitter, Manager};
 
-    let url = format!("ws://{}:{}/link", ws_host(&device.address), LINK_PORT);
+    let identity = match link_tls::load_or_create_identity(&app) {
+        Ok(i) => i,
+        Err(e) => {
+            let _ = app.emit("log", serde_json::json!({ "msg": format!("TLS identity failed: {e}") }));
+            alive.store(false, Ordering::SeqCst);
+            let _ = app.emit("link_state", serde_json::json!({ "connected": false }));
+            return;
+        }
+    };
+    let client_config = match link_tls::client_config(&identity, Some(&device.fingerprint)) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = app.emit("log", serde_json::json!({ "msg": format!("TLS client config failed: {e}") }));
+            alive.store(false, Ordering::SeqCst);
+            let _ = app.emit("link_state", serde_json::json!({ "connected": false }));
+            return;
+        }
+    };
+    let url = format!("wss://{}:{}/link", ws_host(&device.address), LINK_PORT);
     // A paired phone that went away keeps a cached address; the OS TCP dial
     // can hang ~20s and the UI sits on "Connecting…" with no way out. Cap it.
     let dial = tokio::time::timeout(
         Duration::from_secs(8),
-        tokio_tungstenite::connect_async(&url),
+        tokio_tungstenite::connect_async_tls_with_config(
+            &url,
+            None,
+            true,
+            Some(Connector::Rustls(client_config.0)),
+        ),
     )
     .await;
     let ws_stream = match dial {
@@ -536,19 +744,8 @@ async fn run_link(
         let _ = ws_sink.send(Message::Text(hello.into())).await;
     }
 
-    // writer: rx channel → ws_sink
-    {
-        let alive_w = alive.clone();
-        tokio::spawn(async move {
-            while alive_w.load(Ordering::SeqCst) {
-                match tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
-                    Ok(Some(msg)) => { if ws_sink.send(msg).await.is_err() { break; } }
-                    Ok(None) => break,
-                    Err(_) => continue,
-                }
-            }
-        });
-    }
+    // 3-lane QoS writer: control > media > bulk.
+    tokio::spawn(qos::run_writer(ws_sink, rx, alive.clone()));
 
     // reader: ws_src → Tauri events
     while alive.load(Ordering::SeqCst) {
@@ -558,7 +755,7 @@ async fn run_link(
                 if txt.len() <= 70000 {
                     if let Ok(v)=serde_json::from_str::<serde_json::Value>(&txt) {
                         if let Some(t)=v.get("t").and_then(|v|v.as_str()).filter(|t|t.starts_with("share_")) {
-                            share_receive::handle(&app,&_tx,gen,t,&v["d"]);
+                            share_receive::handle(&app,&control_tx,gen,t,&v["d"]);
                             continue;
                         }
                     }
@@ -604,7 +801,7 @@ async fn run_link(
             // down here made desktop reconnect every 30s forever. Ping instead —
             // a dead TCP shows up as a failed send, a live one answers pong.
             Err(_) => {
-                let _ = _tx.send(Message::Ping(Vec::new().into())).await;
+                let _ = control_tx.try_send(Message::Ping(Vec::new().into()));
             }
             Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
             _ => {}
@@ -703,11 +900,7 @@ async fn send_cmd_a(state: State<'_, LynkoState>, cmd: &Command) -> Result<(), S
     };
     if !alive.load(Ordering::SeqCst) { return Err("link is down".into()); }
     let json = serde_json::to_string(cmd).map_err(|e| e.to_string())?;
-    match tokio::time::timeout(Duration::from_millis(400), tx.send(Message::text(json))).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(e)) => Err(format!("send closed: {e}")),
-        Err(_) => Err("send backpressure timeout".into()),
-    }
+    tx.send_control_timeout(Message::text(json), Duration::from_millis(400)).await
 }
 
 /// Send a JSON command over the link.
@@ -716,7 +909,7 @@ fn send_cmd(state: &LynkoState, cmd: &Command) -> Result<(), String> {
     let l = link.as_ref().ok_or("no phone connected")?;
     if !l.alive.load(Ordering::SeqCst) { return Err("link is down".into()); }
     let json = serde_json::to_string(cmd).map_err(|e| e.to_string())?;
-    l.tx.try_send(Message::text(json)).map_err(|e| e.to_string())
+    l.tx.try_send(Message::text(json))
 }
 
 #[tauri::command]
@@ -2533,7 +2726,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            share_receive::answer_share, check_pairing_ready,
+            share_receive::answer_share, check_pairing_ready, pairing_code,
             protocol_info,
             app_version,
             list_devices,

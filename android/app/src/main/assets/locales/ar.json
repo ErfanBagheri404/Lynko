@@ -63,7 +63,8 @@
     "share_declined": "تم الرفض على سطح المكتب",
     "share_disconnected": "انقطع الاتصال بسطح المكتب",
     "share_timeout": "انتهت مهلة النقل",
-    "share_size_limit": "اختر ملفًا محليًا بحجم معروف، بحد أقصى 1 جيجابايت."
+    "share_size_limit": "اختر ملفًا محليًا بحجم معروف، بحد أقصى 1 جيجابايت.",
+    "security_code": "رمز الأمان: {code}"
   },
   "desktop": {
     "nav_devices": "الأجهزة",
@@ -163,6 +164,7 @@
     "replying_to": "الرد على",
     "screen_sub": "شاشة هاتفك، مع أدوات تحكم محلية.",
     "screen_title": "الشاشة",
+    "security_code": "رمز الأمان: {code} — تأكد من مطابقته لهاتفك",
     "status_connected": "متصل",
     "stop": "إيقاف",
     "stop_audio": "إيقاف صوت الهاتف",

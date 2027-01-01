@@ -63,7 +63,8 @@
     "share_declined": "데스크톱에서 거절됨",
     "share_disconnected": "데스크톱 연결 끊김",
     "share_timeout": "전송 시간 초과",
-    "share_size_limit": "크기를 알 수 있는 로컬 파일을 선택하세요(최대 1GB)."
+    "share_size_limit": "크기를 알 수 있는 로컬 파일을 선택하세요(최대 1GB).",
+    "security_code": "보안 코드: {code}"
   },
   "desktop": {
     "nav_devices": "기기",
@@ -163,6 +164,7 @@
     "replying_to": "답장 대상",
     "screen_sub": "휴대폰 화면을 로컬에서 제어하세요.",
     "screen_title": "화면",
+    "security_code": "보안 코드: {code} — 휴대폰에 표시된 코드와 일치하는지 확인하세요",
     "status_connected": "연결됨",
     "stop": "중지",
     "stop_audio": "휴대폰 오디오 중지",

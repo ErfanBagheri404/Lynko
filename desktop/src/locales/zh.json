@@ -63,7 +63,8 @@
     "share_declined": "已在桌面端拒绝",
     "share_disconnected": "桌面端已断开",
     "share_timeout": "传输超时",
-    "share_size_limit": "请选择大小已知的本地文件，最大 1 GB。"
+    "share_size_limit": "请选择大小已知的本地文件，最大 1 GB。",
+    "security_code": "安全码：{code}"
   },
   "desktop": {
     "nav_devices": "设备",
@@ -163,6 +164,7 @@
     "replying_to": "回复",
     "screen_sub": "你的手机屏幕，可本地控制。",
     "screen_title": "屏幕",
+    "security_code": "安全码：{code} — 请确认与手机上的代码一致",
     "status_connected": "已连接",
     "stop": "停止",
     "stop_audio": "停止手机音频",

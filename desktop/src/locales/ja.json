@@ -63,7 +63,8 @@
     "share_declined": "デスクトップで拒否されました",
     "share_disconnected": "デスクトップとの接続が切れました",
     "share_timeout": "転送がタイムアウトしました",
-    "share_size_limit": "サイズが既知のローカルファイルを選択してください（最大 1 GB）。"
+    "share_size_limit": "サイズが既知のローカルファイルを選択してください（最大 1 GB）。",
+    "security_code": "セキュリティコード: {code}"
   },
   "desktop": {
     "nav_devices": "デバイス",
@@ -163,6 +164,7 @@
     "replying_to": "返信先",
     "screen_sub": "スマホの画面をローカルで操作できます。",
     "screen_title": "画面",
+    "security_code": "セキュリティコード: {code} — スマホの表示と一致することを確認してください",
     "status_connected": "接続済み",
     "stop": "停止",
     "stop_audio": "スマホの音声を停止",

@@ -63,7 +63,8 @@
     "share_declined": "Bị từ chối trên máy tính",
     "share_disconnected": "Máy tính đã ngắt kết nối",
     "share_timeout": "Hết thời gian chuyển tệp",
-    "share_size_limit": "Chọn tệp cục bộ có dung lượng biết, tối đa 1 GB"
+    "share_size_limit": "Chọn tệp cục bộ có dung lượng biết, tối đa 1 GB",
+    "security_code": "Mã bảo mật: {code}"
   },
   "desktop": {
     "nav_devices": "Thiết bị",
@@ -163,6 +164,7 @@
     "replying_to": "Đang trả lời cho",
     "screen_sub": "Màn hình điện thoại, với điều khiển cục bộ.",
     "screen_title": "Màn hình",
+    "security_code": "Mã bảo mật: {code} — xác nhận mã này khớp với mã trên điện thoại",
     "status_connected": "Đã kết nối",
     "stop": "Dừng",
     "stop_audio": "Dừng âm thanh điện thoại",

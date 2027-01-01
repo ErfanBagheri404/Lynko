@@ -63,7 +63,8 @@
     "share_declined": "Ditolak di desktop",
     "share_disconnected": "Desktop terputus",
     "share_timeout": "Transfer kedaluwarsa",
-    "share_size_limit": "Pilih file lokal dengan ukuran yang diketahui, hingga 1 GB."
+    "share_size_limit": "Pilih file lokal dengan ukuran yang diketahui, hingga 1 GB.",
+    "security_code": "Kode keamanan: {code}"
   },
   "desktop": {
     "nav_devices": "Perangkat",
@@ -163,6 +164,7 @@
     "replying_to": "Membalas",
     "screen_sub": "Layar ponsel Anda, dengan kontrol lokal.",
     "screen_title": "Layar",
+    "security_code": "Kode keamanan: {code} — pastikan cocok dengan ponsel",
     "status_connected": "Terhubung",
     "stop": "Hentikan",
     "stop_audio": "Hentikan audio ponsel",

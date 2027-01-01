@@ -741,6 +741,7 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
 
   const [checkingPair, setCheckingPair] = useState<string | null>(null);
   const [pairUnavailable, setPairUnavailable] = useState<string | null>(null);
+  const [pairCode, setPairCode] = useState("");
   const pair = async (d: Device) => {
     if (checkingPair) return;
     setCheckingPair(d.id);
@@ -750,6 +751,10 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
       if (!ready) { setPairUnavailable(d.id); return; }
       setPairingDevice(d);
       setPinInput("");
+      setPairCode("");
+      // Fingerprint-derived code shown on the phone too; the user compares
+      // them before sending the PIN to the pinned TLS 1.3 endpoint.
+      api.invoke<string>("pairing_code", { deviceId: d.id }).then(setPairCode).catch(() => {});
     } catch {
       setPairUnavailable(d.id);
     } finally { setCheckingPair(null); }
@@ -760,9 +765,10 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
     try {
       await api.invoke("pair_device", { deviceId: pairingDevice.id, pin: pinInput.trim(), desktopName: "Desktop" });
       toast(tr(lang, "toasts", "paired").replace("{name}", pairingDevice.name), "ok");
+      setPairingDevice(null);
+      setPinInput("");
+      setPairCode("");
     } catch (e) { toast(tr(lang, "toasts", "pair_failed").replace("{e}", String(e)), "err"); }
-    setPairingDevice(null);
-    setPinInput("");
   };
 
   const connect = async (d: Device) => {
@@ -895,6 +901,9 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h2>{T("enter_pin")}</h2>
             <p className="desc">{T("pin_prompt").replace("{name}", pairingDevice.name)}</p>
+            {pairCode && (
+              <p className="desc pin-security-code">{T("security_code").replace("{code}", pairCode)}</p>
+            )}
             <input
               className="field pin-field"
               type="text"
