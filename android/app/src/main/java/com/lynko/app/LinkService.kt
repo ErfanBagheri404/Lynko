@@ -695,6 +695,10 @@ class LinkService : Service() {
             // 4-digit secret into a public one and let any device auto-pair.
             // The desktop asks the user for the PIN shown on the phone.
             setAttribute("usb", if (UsbState.connected) "1" else "0")
+            // Stable per-install id (same one in the service name). The desktop
+            // uses it to recognise the same phone on Wi-Fi and over an adb USB
+            // forward, so one pairing can fail over between the two transports.
+            setAttribute("did", ensureDeviceId(this@LinkService))
         }
         // Named listener (stash the handle) so reAdvertise() can unregister
         // cleanly when USB state flips mid-run.
@@ -748,6 +752,16 @@ class LinkService : Service() {
             if (session.uri == "/debug") {
                 val dbg = if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) DevLog.dump() else "debug build only"
                 return newFixedLengthResponse(Response.Status.OK, "text/plain", dbg)
+            }
+            // Unauthenticated identity probe, used after setting up an adb USB
+            // forward so the desktop can match this phone to its mDNS entry.
+            // Carries no PIN and no clipboard data.
+            if (session.uri == "/info") {
+                val info = JSONObject()
+                    .put("ok", true)
+                    .put("device_id", ensureDeviceId(applicationContext))
+                    .put("name", Build.MODEL ?: "Android")
+                return newFixedLengthResponse(Response.Status.OK, "application/json", info.toString())
             }
             if (session.uri != "/pair") {
                 return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "not found")
@@ -1007,7 +1021,20 @@ class LinkService : Service() {
                         .put("hint", "tap a text field in the mirror first, then type"))
                 }
             }
-            "copy" -> sendEvent(conn, "clipboard", JSONObject().put("text", ClipboardBridge.read(applicationContext)))
+            // lynko-core semantics (same as sim/): Copy{text} writes the phone
+            // clipboard; Paste asks for a ClipboardReply. These were reversed
+            // before, so desktop "send to phone" actually read the phone and a
+            // paste request cleared the phone clipboard with an empty string.
+            "copy" -> {
+                val text = (d as? JSONObject)?.optString("text") ?: ""
+                if (text.isNotEmpty() && text.toByteArray(Charsets.UTF_8).size <= ClipSync.MAX_TEXT_BYTES) {
+                    ClipSync.markLocal(text)
+                    ClipboardBridge.write(applicationContext, text)
+                    sendEvent(conn, "log", JSONObject().put("msg", "clipboard written (${text.length} chars)"))
+                } else {
+                    sendEvent(conn, "log", JSONObject().put("msg", "clipboard write rejected (empty or too large)"))
+                }
+            }
             "file_begin" -> {
                 val o = d as? JSONObject
                 FileRx.begin(
@@ -1024,12 +1051,8 @@ class LinkService : Service() {
                     .put("path", path ?: JSONObject.NULL)
                     .put("error", if (path != null) JSONObject.NULL else "unknown id"))
             }
-            "paste" -> {
-                val text = (d as? JSONObject)?.optString("text") ?: ""
-                ClipSync.markLocal(text)
-                ClipboardBridge.write(applicationContext, text)
-                sendEvent(conn, "log", JSONObject().put("msg", "clipboard written"))
-            }
+            "paste" -> sendEvent(conn, "clipboard_reply",
+                JSONObject().put("text", ClipboardBridge.read(applicationContext)))
             "notif_reply" -> {
                 val o = d as? JSONObject
                 val pkg = o?.optString("app") ?: ""
