@@ -63,7 +63,8 @@
     "share_declined": "Afgewezen op bureaublad",
     "share_disconnected": "Bureaublad verbroken",
     "share_timeout": "Overdracht verstreken",
-    "share_size_limit": "Kies een lokaal bestand met bekende grootte, tot 1 GB"
+    "share_size_limit": "Kies een lokaal bestand met bekende grootte, tot 1 GB",
+    "security_code": "Beveiligingscode: {code}"
   },
   "desktop": {
     "nav_devices": "Apparaten",
@@ -163,6 +164,7 @@
     "replying_to": "Beantwoorden aan",
     "screen_sub": "Je telefoonscherm, met lokale controles.",
     "screen_title": "Scherm",
+    "security_code": "Beveiligingscode: {code} — controleer of deze overeenkomt met je telefoon",
     "status_connected": "Verbonden",
     "stop": "Stoppen",
     "stop_audio": "Telefoonaudio stoppen",

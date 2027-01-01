@@ -507,7 +507,11 @@ class MainActivity : AppCompatActivity() {
                 startBtn.text = Loc.t("phone", "stop")
                 startBtn.isEnabled = true
                 pinText.visibility = View.VISIBLE
-                pinText.text = Loc.t("phone", "pin").replace("{pin}", pin)
+                val sec = try {
+                    PhoneTls.securityCode(PhoneTls.identity(applicationContext).fingerprint)
+                } catch (_: Exception) { "" }
+                pinText.text = Loc.t("phone", "pin").replace("{pin}", pin) +
+                    (if (sec.isEmpty()) "" else "\n" + Loc.t("phone", "security_code").replace("{code}", sec))
             }
             else -> {
                 statusDot.setBackgroundResource(R.drawable.dot_idle)

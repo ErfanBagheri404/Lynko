@@ -63,7 +63,8 @@
     "share_declined": "در رایانه رد شد",
     "share_disconnected": "رایانه قطع شد",
     "share_timeout": "زمان ارسال پایان یافت",
-    "share_size_limit": "فایل محلی با اندازه مشخص تا ۱ گیگابایت انتخاب کنید."
+    "share_size_limit": "فایل محلی با اندازه مشخص تا ۱ گیگابایت انتخاب کنید.",
+    "security_code": "کد امنیتی: {code}"
   },
   "desktop": {
     "nav_devices": "دستگاه‌ها",
@@ -163,6 +164,7 @@
     "replying_to": "پاسخ به",
     "screen_sub": "صفحه گوشی شما، با کنترل‌های محلی.",
     "screen_title": "صفحه",
+    "security_code": "کد امنیتی: {code} — مطابقت آن با گوشی را تأیید کنید",
     "status_connected": "متصل",
     "stop": "توقف",
     "stop_audio": "توقف صدای گوشی",

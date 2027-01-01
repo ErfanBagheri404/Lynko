@@ -17,10 +17,17 @@ import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import org.java_websocket.WebSocket
 import org.java_websocket.handshake.ClientHandshake
+import org.java_websocket.server.SSLParametersWebSocketServerFactory
 import org.java_websocket.server.WebSocketServer
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -28,6 +35,9 @@ import java.util.concurrent.atomic.AtomicReference
  * server (:7913). Protocol mirrors lynko-core: JSON {t, d} commands/events,
  * "LV1"+JPEG binary frames for screen, "LF1" chunk header for files.
  */
+private const val DISCOVERY_PORT = 7915
+private const val UDP_BEACON_INTERVAL_MS = 3000L
+
 class LinkService : Service() {
 
     companion object {
@@ -107,12 +117,14 @@ class LinkService : Service() {
         fun requestLocalMirrorStop() { instance?.stopLocalMirror() }
     }
 
-    private var pairingServer: PairingServer? = null
+    private var pairingServer: TlsPairingServer? = null
     @Volatile private var linkServer: LinkServer? = null
     private var transferServer: TransferServer? = null
     private var projection: android.media.projection.MediaProjection? = null
     private val screenSession = AtomicReference<ScreenSession?>(null)
     private val audioSession = AtomicReference<AudioSession?>(null)
+    /** One 3-lane QoS writer per live link connection. */
+    private val qosByConn = ConcurrentHashMap<WebSocket, QosConnection>()
 
     /** ALL binary link traffic funnels through this lock — screen frames and
      * audio chunks arrive from different threads and concurrent ws.send()
@@ -125,8 +137,7 @@ class LinkService : Service() {
      * outpace the link and the socket dies (buffer overflow). A dropped
      * screen frame is invisible — the next one carries the full picture. */
     private val lastSendAt = java.util.concurrent.atomic.AtomicLong(0)
-    private val sendBusy = java.util.concurrent.atomic.AtomicBoolean(false)
-    private var droppedFrames = 0
+    private val mediaDropped = java.util.concurrent.atomic.AtomicLong(0)
     private var bcastCount = 0
 
     // Idle watchdog: if all desktop clients disconnect while mirroring, hold
@@ -247,48 +258,26 @@ class LinkService : Service() {
         if (bcastCount % 60 == 1 || bcastCount == 1) Log.i(TAG, "bcast n=$bcastCount size=${frame.size} conns=${conns.size} srv=${System.identityHashCode(server)} inst=${System.identityHashCode(this)}")
         val isScreen = frame.size > 3 && frame[0] == 'L'.code.toByte() &&
             frame[1] == 'V'.code.toByte() && frame[2] == '1'.code.toByte()
-        // Screen frames: gate on the REAL writer queue depth (Java-WebSocket
-        // outQueue via hasBufferedData). If the previous frame is still in the
-        // WS layer (TCP buffer full / writer not drained), drop this one —
-        // the next frame carries the latest screen state, and letting the
-        // queue grow causes ANR → service crash under MIUI. Audio is NEVER
-        // gated: 100ms/3KB chunks are tiny and a dropped one is an audible
-        // gap, whereas a dropped frame is invisible.
-        if (isScreen) {
-            val pending = conns.any { it.isOpen && it.hasBufferedData() }
-            if (pending || !sendBusy.compareAndSet(false, true)) {
-                droppedFrames++
-                screenSession.get()?.noteDrop()
-                if (droppedFrames % 30 == 1) Log.w(TAG, "link saturated — dropped $droppedFrames frames total")
-                return
-            }
-        } else {
-            // Audio is never queue-dropped: a lost 100ms chunk is an audible
-            // gap. It waits for the gate (concurrent ws.send interleaves
-            // writes and corrupts the frame stream), bounded so a wedged send
-            // can't hang the capture thread forever.
-            var waited = 0
-            while (!sendBusy.compareAndSet(false, true)) {
-                if (waited >= 500) return
-                Thread.sleep(5)
-                waited += 5
+        // Hand frames to the per-connection 3-lane writer. Media (LV1/LA1)
+        // goes through the drop-oldest queue (capacity 8) so a slow link
+        // degrades to lower FPS instead of queueing latency or blocking the
+        // capture thread; control frames always jump ahead of it.
+        for (ws in conns) {
+            if (!ws.isOpen) continue
+            val qos = qosByConn[ws]
+            if (qos != null) {
+                qos.sendBinaryAuto(frame)
+            } else {
+                // onOpen installs a writer before any frame is produced; this
+                // fallback only covers a connection that is mid-teardown.
+                synchronized(sendLock) { try { ws.send(frame) } catch (_: Exception) {} }
             }
         }
-        try {
-            synchronized(sendLock) {
-                for (ws in conns) {
-                    // isOpen is only a hint: the socket can close between the
-                    // check and send(), which throws on the capture thread and
-                    // kills the process. Catch — the next frame retries.
-                    if (ws.isOpen) try { ws.send(frame) } catch (_: Exception) {}
-                }
-            }
-            lastSendAt.set(System.currentTimeMillis())
-            if (isScreen) screenSession.get()?.noteClean()
-        } finally {
-            sendBusy.set(false)
-        }
+        lastSendAt.set(System.currentTimeMillis())
+        if (isScreen) screenSession.get()?.noteClean()
     }
+
+
 
     override fun onCreate() {
         super.onCreate()
@@ -309,9 +298,11 @@ class LinkService : Service() {
         UsbState.onChange = { reAdvertise() }
         running = true
         instance = this
+        try { PhoneTls.identity(this) } catch (e: Exception) { Log.e(TAG, "TLS identity failed", e) }
         startServers()
         advertise()
-        Log.i(TAG, "link service up: pair=$PAIR_PORT link=$LINK_PORT")
+        startUdpDiscovery()
+        Log.i(TAG, "link service up: pair=$PAIR_PORT link=$LINK_PORT (TLS 1.3 pinned)")
         // Repaint the phone card the moment the service is REALLY up —
         // startLinkService() returns before onCreate runs, so its renderState
         // still saw running=false ("Not running"). This poke makes the card
@@ -354,6 +345,13 @@ class LinkService : Service() {
             // killing 7913 forever while 7912/7914 survive. SO_REUSEADDR lets
             // the fresh listener take the port immediately.
             it.isReuseAddr = true
+            // WSS with mutual TLS 1.3. setWebSocketFactory must run before
+            // start(); if TLS cannot initialize we never fall back to plain ws.
+            val identity = PhoneTls.identity(this@LinkService)
+            val ssl = PhoneTls.serverSslContext(this@LinkService, identity, requirePinned = true)
+            it.setWebSocketFactory(
+                SSLParametersWebSocketServerFactory(ssl, PhoneTls.serverSslParameters())
+            )
             it.start()
         }
         } catch (e: Exception) {
@@ -374,7 +372,7 @@ class LinkService : Service() {
         try { transferServer?.stop() } catch (_: Exception) {}
         pairingServer = null
         transferServer = null
-        pairingServer = startNano(PAIR_PORT) { PairingServer(PAIR_PORT) }
+        pairingServer = startTlsPairingServer()
         // LocalSend Protocol v2.2 receive server — exact official endpoints
         // under /api/localsend/v2/* (prepare-upload / upload / cancel /
         // prepare-download / download / register / info).
@@ -458,6 +456,26 @@ class LinkService : Service() {
         }
     }
 
+    /** Start the pinned TLS 1.3 pairing listener (:7912), retrying briefly on EADDRINUSE. */
+    private fun startTlsPairingServer(): TlsPairingServer? {
+        var last: Exception? = null
+        repeat(8) {
+            try {
+                val identity = PhoneTls.identity(this)
+                val server = TlsPairingServer(PAIR_PORT, this, identity) { method, path, body, peerFp ->
+                    handlePairRequest(method, path, body, peerFp)
+                }
+                server.start()
+                return server
+            } catch (e: Exception) {
+                last = e
+                try { Thread.sleep(80) } catch (_: InterruptedException) { return null }
+            }
+        }
+        Log.e(TAG, "pair TLS port $PAIR_PORT still busy — pairing server NOT started: $last")
+        return null
+    }
+
     /** Start a NanoHTTPD listener, retrying briefly on EADDRINUSE. Returns
      *  null instead of throwing, because an escaping BindException kills the
      *  whole process (logcat: "Unable to create service LinkService"). The
@@ -517,6 +535,7 @@ class LinkService : Service() {
             Thread.sleep(400)
             startServers(forceLink = true)
             advertise()
+            restartUdpDiscovery()
         }.start()
     }
     @Volatile private var lastRestartAt = 0L
@@ -660,6 +679,18 @@ class LinkService : Service() {
         else startForeground(1, notif)
     }
 
+    /** Capabilities in the mDNS TXT / UDP beacon comma format. */
+    private fun advertisedCaps(): String = buildString {
+        append("screen,audio,input,text,clip,files,notif,batt")
+        if (granted(android.Manifest.permission.READ_SMS)) append(",msg")
+        if (granted(android.Manifest.permission.READ_CALL_LOG)) append(",calls")
+        if (granted(
+                if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+                else android.Manifest.permission.READ_EXTERNAL_STORAGE)) append(",photos")
+        if (LinkNotifier.listener.get() != null) append(",media")
+        append(",ring")
+    }
+
     private fun advertise() {
         // NsdManager mDNS advertiser for _lynko._tcp
         val nsd = getSystemService(android.net.nsd.NsdManager::class.java)
@@ -673,20 +704,14 @@ class LinkService : Service() {
             setAttribute("v", "1")
             // Companion flags follow the live grants: a desktop that discovers
             // the phone can grey out Messages before the user taps it.
-            val caps = buildString {
-                append("screen,audio,input,text,clip,files,notif,batt")
-                if (granted(android.Manifest.permission.READ_SMS)) append(",msg")
-                if (granted(android.Manifest.permission.READ_CALL_LOG)) append(",calls")
-                if (granted(
-                        if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
-                        else android.Manifest.permission.READ_EXTERNAL_STORAGE)) append(",photos")
-                if (LinkNotifier.listener.get() != null) append(",media")
-                append(",ring")
-            }
+            val caps = advertisedCaps()
             setAttribute("cap", caps)
             // Duplicate under "caps" too: the first desktop builds read "cap",
             // newer builds read either. Both keys cost nothing in a TXT record.
             setAttribute("caps", caps)
+            // TLS certificate SPKI pin hint for the desktop. The authoritative
+            // pin is still taken from the certificate presented during pairing.
+            setAttribute("fp", PhoneTls.identity(this@LinkService).fingerprint)
             // Human-readable label; the desktop already prefers this over the
             // raw mDNS fullname when displaying a discovered device.
             setAttribute("pretty_name", android.os.Build.MODEL.ifBlank { "Android" })
@@ -739,64 +764,179 @@ class LinkService : Service() {
         advertise()
     }
 
-    /** Minimal pairing endpoint: POST /pair {"pin":"1234"} -> {"ok":true,...} */
-    inner class PairingServer(port: Int) : NanoHTTPD("0.0.0.0", port) {
-        override fun serve(session: IHTTPSession): Response {
-            Log.i(TAG, "pair http: ${session.method} ${session.uri}")
-            // Diagnostic ring — read the input/state chain over plain HTTP
-            // when USB/adb is unavailable. Debug builds only.
-            if (session.uri == "/debug") {
-                val dbg = if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) DevLog.dump() else "debug build only"
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", dbg)
+    // ---- UDP broadcast discovery fallback (mDNS may be filtered on AP isolation / guest Wi-Fi) ----
+
+    private val udpRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var udpThread: Thread? = null
+    @Volatile private var udpSocket: DatagramSocket? = null
+
+    private fun startUdpDiscovery() {
+        if (!udpRunning.compareAndSet(false, true)) return
+        try {
+            val sock = DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                soTimeout = 1000
+                bind(InetSocketAddress(DISCOVERY_PORT))
             }
-            if (session.uri != "/pair") {
-                return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "not found")
+            udpSocket = sock
+            udpThread = Thread({ udpLoop(sock) }, "lynko-udp-discovery").apply {
+                isDaemon = true
+                start()
             }
-            val body: String = try {
-                val files = HashMap<String, String>()
-                session.parseBody(files)
-                files["postData"] ?: ""
-            } catch (e: Exception) {
-                Log.e(TAG, "pair body read failed", e)
-                ""
-            }
-            val json = try { JSONObject(body) } catch (e: Exception) { JSONObject() }
-            val pin = json.optString("pin")
-            if (pin != PIN) {
-                return newFixedLengthResponse(
-                    Response.Status.OK, "application/json",
-                    JSONObject().put("ok", false).put("error", "bad pin").toString()
-                )
-            }
-            Log.i(TAG, "paired by desktop")
-            val resp = JSONObject()
-                .put("ok", true)
-                .put("error", JSONObject.NULL)
-                .put("device_name", Build.MODEL ?: "Android")
-                .put("capabilities", JSONObject()
-                    .put("screen_capture", true)
-                    .put("input_injection", true)
-                    .put("text_input", true)
-                    .put("clipboard_sync", true)
-                    .put("file_transfer", true)
-                    .put("notifications", true)
-                    .put("audio_capture", true)
-                    .put("battery_status", true)
-                    // Companion grants: the desktop hides a tab instead of
-                    // sending a command the phone answers with silence.
-                    .put("messages", granted(android.Manifest.permission.READ_SMS))
-                    .put("calls", granted(android.Manifest.permission.READ_CALL_LOG))
-                    .put("photos", granted(
-                        if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
-                        else android.Manifest.permission.READ_EXTERNAL_STORAGE))
-                    .put("media", LinkNotifier.listener.get() != null)
-                    .put("ring", true))
-                .put("link_port", LINK_PORT)
-                .put("transfer_port", 7914)
-                .put("usb", UsbState.connected)
-            return newFixedLengthResponse(Response.Status.OK, "application/json", resp.toString())
+            Log.i(TAG, "UDP discovery beacon on :$DISCOVERY_PORT")
+        } catch (e: Exception) {
+            udpRunning.set(false)
+            Log.w(TAG, "UDP discovery unavailable on :$DISCOVERY_PORT: ${e.message}")
         }
     }
+
+    private fun stopUdpDiscovery() {
+        udpRunning.set(false)
+        try { udpSocket?.close() } catch (_: Exception) {}
+        udpSocket = null
+        try { udpThread?.interrupt() } catch (_: Exception) {}
+        udpThread = null
+    }
+
+    private fun restartUdpDiscovery() {
+        stopUdpDiscovery()
+        startUdpDiscovery()
+    }
+
+    private fun udpBeaconPayload(): ByteArray {
+        val id = ensureDeviceId(this)
+        val fp = try { PhoneTls.identity(this).fingerprint } catch (_: Exception) { "" }
+        val obj = JSONObject()
+            .put("v", 1)
+            .put("role", "phone")
+            .put("device_id", id)
+            .put("mdns_id", "lynko-$id._lynko._tcp.local.")
+            .put("name", Build.MODEL?.ifBlank { "Android" } ?: "Android")
+            .put("pair_port", PAIR_PORT)
+            .put("link_port", LINK_PORT)
+            .put("transfer_port", 7914)
+            .put("caps", advertisedCaps())
+            .put("fp", fp)
+        return obj.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun udpBroadcastTargets(): List<InetAddress> {
+        val out = ArrayList<InetAddress>()
+        out.add(InetAddress.getByName("255.255.255.255"))
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return out
+            for (iface in Collections.list(ifaces)) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ia in iface.interfaceAddresses) {
+                    ia.broadcast?.let { b -> if (!out.contains(b)) out.add(b) }
+                }
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun udpLoop(sock: DatagramSocket) {
+        var lastSent = 0L
+        var lastCapKey = ""
+        var payload = udpBeaconPayload()
+        while (udpRunning.get() && !sock.isClosed) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val capKey = "${LinkNotifier.listener.get() != null}|${UsbState.connected}|${advertisedCaps()}"
+            if (capKey != lastCapKey) {
+                lastCapKey = capKey
+                payload = udpBeaconPayload()
+            }
+            if (now - lastSent >= UDP_BEACON_INTERVAL_MS) {
+                for (target in udpBroadcastTargets()) {
+                    try {
+                        sock.send(DatagramPacket(payload, payload.size, target, DISCOVERY_PORT))
+                    } catch (_: Exception) {}
+                }
+                lastSent = now
+            }
+            try {
+                val buf = ByteArray(2048)
+                val packet = DatagramPacket(buf, buf.size)
+                sock.receive(packet)
+                val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                val json = try { JSONObject(text) } catch (_: Exception) { null } ?: continue
+                if (json.optInt("v", 0) != 1 || json.optString("role") != "desktop") continue
+                val src = packet.address ?: continue
+                // Answer a desktop beacon directly: broadcast filtering on some
+                // APs is one-way, but unicast replies still get through.
+                try {
+                    sock.send(DatagramPacket(payload, payload.size, src, DISCOVERY_PORT))
+                } catch (_: Exception) {}
+            } catch (_: java.net.SocketTimeoutException) {
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Pairing request over TLS 1.3. GET /pair proves liveness without pairing. */
+    private fun handlePairRequest(method: String, path: String, body: String, peerFp: String?): TlsPairingServer.Reply {
+        Log.i(TAG, "pair TLS: $method $path peer=${peerFp?.take(12) ?: "none"}…")
+        if (path == "/debug") {
+            val dbg = if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) DevLog.dump() else "debug build only"
+            return TlsPairingServer.Reply(200, "text/plain", dbg)
+        }
+        if (path != "/pair") {
+            return TlsPairingServer.Reply(404, "text/plain", "not found")
+        }
+        val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+        val pin = json.optString("pin")
+        val identity = PhoneTls.identity(this)
+        if (method == "GET" || pin != PIN) {
+            return TlsPairingServer.Reply(
+                200, "application/json",
+                pairResponseJson(false, "bad pin", identity.fingerprint).toString(),
+            )
+        }
+        val desktopFp = PhoneTls.validFingerprint(peerFp)
+        if (desktopFp == null) {
+            return TlsPairingServer.Reply(
+                200, "application/json",
+                pairResponseJson(false, "client certificate required", identity.fingerprint).toString(),
+            )
+        }
+        PhoneTls.pinDesktop(this, desktopFp)
+        Log.i(TAG, "paired by desktop over TLS 1.3, pinned desktop ${desktopFp.take(12)}…")
+        return TlsPairingServer.Reply(
+            200, "application/json",
+            pairResponseJson(true, null, identity.fingerprint).toString(),
+        )
+    }
+
+    private fun pairCapabilitiesJson(): JSONObject = JSONObject()
+        .put("screen_capture", true)
+        .put("input_injection", true)
+        .put("text_input", true)
+        .put("clipboard_sync", true)
+        .put("file_transfer", true)
+        .put("notifications", true)
+        .put("audio_capture", true)
+        .put("battery_status", true)
+        // Companion grants: the desktop hides a tab instead of sending a
+        // command the phone answers with silence.
+        .put("messages", granted(android.Manifest.permission.READ_SMS))
+        .put("calls", granted(android.Manifest.permission.READ_CALL_LOG))
+        .put("photos", granted(
+            if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+            else android.Manifest.permission.READ_EXTERNAL_STORAGE))
+        .put("media", LinkNotifier.listener.get() != null)
+        .put("ring", true)
+
+    private fun pairResponseJson(ok: Boolean, error: String?, fingerprint: String): JSONObject =
+        JSONObject()
+            .put("ok", ok)
+            .put("error", error ?: JSONObject.NULL)
+            .put("device_name", Build.MODEL ?: "Android")
+            .put("capabilities", pairCapabilitiesJson())
+            .put("link_port", LINK_PORT)
+            .put("transfer_port", 7914)
+            .put("fingerprint", fingerprint)
+            .put("usb", UsbState.connected)
 
     /** WS link server: JSON commands in, JSON events + LV1 frames out. */
     inner class LinkServer(port: Int) : WebSocketServer(InetSocketAddress(port)) {
@@ -807,17 +947,20 @@ class LinkService : Service() {
                     // for the rest of the process life ("7913 stays down" black mirror).
                     linkRebindAttempts = 0
                     connectedClients++
+                    val qos = QosConnection(conn) {
+                        val total = mediaDropped.incrementAndGet()
+                        screenSession.get()?.noteDrop()
+                        if (total % 30 == 1L) Log.w(TAG, "link saturated — dropped $total media frames total")
+                    }
+                    qosByConn[conn] = qos
             PhoneState.setLink(true)
-            PhoneState.broadcaster = { json ->
-                try { conn.send(json.toString()) } catch (e: Exception) { Log.w(TAG, "state push failed: ${e.message}") }
-            }
-            LinkNotifier.broadcaster.set { json -> if (conn.isOpen) try { conn.send(json) } catch (_: Exception) {} }
+            PhoneState.broadcaster = { json -> qos.sendControl(json.toString()) }
+            LinkNotifier.broadcaster.set { json -> qos.sendControl(json) }
             // Clipboard sync phone→desktop (2s poll fallback covers MIUI).
-            // The poll thread can wake AFTER the socket closed — send() on a
-            // dead connection throws WebsocketNotConnectedException on the
-            // polling thread, killing the whole process (accessibility svc
-            // included → MIUI "not working" → gestures refused). Guard it.
-            ClipSync.start(applicationContext) { json -> if (conn.isOpen) try { conn.send(json) } catch (_: Exception) {} }
+            // QosConnection drops frames after close; sending on the poll
+            // thread can never throw WebsocketNotConnectedException and kill
+            // the process (accessibility svc included). Guarded queue + closed.
+            ClipSync.start(applicationContext) { json -> qos.sendControl(json) }
             // Companion SMS push: one receiver for the whole process, registered
             // only while a desktop is linked (no idle battery cost).
             SmsSidecar.start(applicationContext)
@@ -835,6 +978,7 @@ class LinkService : Service() {
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String?, remote: Boolean) {
             Log.i(TAG, "desktop disconnected")
+            qosByConn.remove(conn)?.close()
             connectedClients = (connectedClients - 1).coerceAtLeast(0)
             if (connectedClients == 0) { PhoneState.setLink(false); PhoneState.broadcaster = null }
             LinkNotifier.broadcaster.set(null)
@@ -1181,9 +1325,17 @@ class LinkService : Service() {
     private fun sendEvent(conn: WebSocket, type: String, payload: JSONObject) {
         // The socket can close while a command handler runs — send() then
         // throws and takes the process down with it. Drop the event instead.
+        val text = JSONObject().put("t", type).put("d", payload).toString()
+        val qos = qosByConn[conn]
+        if (qos != null) {
+            // Large payloads (photo_data) take the backpressured bulk lane;
+            // everything else stays in the priority control lane.
+            qos.sendTextAuto(text)
+            return
+        }
         if (!conn.isOpen) return
         try {
-            conn.send(JSONObject().put("t", type).put("d", payload).toString())
+            synchronized(sendLock) { conn.send(text) }
         } catch (_: Exception) {}
     }
 
@@ -1350,6 +1502,7 @@ class LinkService : Service() {
         PhoneAudio.unmute(applicationContext)
         VpnGuard.detach()
         UsbState.detach()
+        stopUdpDiscovery()
         pairingServer?.stop()
         transferServer?.stop()
         linkServer?.stop()

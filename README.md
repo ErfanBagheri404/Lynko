@@ -26,8 +26,8 @@ An open-source alternative to Samsung Flow and AirDroid. Mirror, control and mov
 
 | Feature | What it does |
 |---|---|
-| **Auto-discovery** | Your phone appears on the desktop by itself — mDNS on the local network |
-| **PIN pairing** | A random 4-digit code, shown on the phone, confirmed once on the PC |
+| **Auto-discovery** | Your phone appears on the desktop by itself — mDNS, with a UDP broadcast fallback on networks that block multicast |
+| **PIN pairing** | A random 4-digit code plus a matching security code, confirmed over pinned TLS 1.3 |
 | **Screen mirror** | Live view in a resizable window, four presets from *Eco* (360 px) to *Native* (1080 px) |
 | **Mouse → touch** | Click, scroll, swipe and long-press on the phone screen |
 | **Keyboard → phone** | Type into any app through the Lynko input method |
@@ -69,7 +69,7 @@ Releases are published from `v*` tags; every push to `main` builds artifacts wit
 
 1. Install or unzip Lynko and open it on the same Wi-Fi.
 2. Your phone appears in the list. Click **Pair**.
-3. Type the 4-digit code shown on the phone.
+3. Confirm the security code matches the phone, then type the 4-digit PIN shown there.
 4. Screen, input, clipboard, files and audio are live.
 
 > 💡 Both devices must be on the same LAN. If Windows asks about the firewall on first launch, allow Lynko on private networks.
@@ -77,19 +77,19 @@ Releases are published from `v*` tags; every push to `main` builds artifacts wit
 ## 🧠 How it works
 
 ```text
-┌──────────────────┐   mDNS discovery (udp 5353)   ┌──────────────────┐
-│   Desktop PC     │ ──── HTTP pairing :7912 ────► │  Android phone   │
-│  Tauri 2 + Rust  │ ──── WebSocket link :7913 ─── │  Kotlin (native) │
-│                  │   JSON control + binary       │                  │
+┌──────────────────┐  mDNS + UDP beacon :7915  ┌──────────────────┐
+│   Desktop PC     │ ─── TLS 1.3 pairing :7912 ─► │  Android phone   │
+│  Tauri 2 + Rust  │ ─── pinned WSS link :7913 ── │  Kotlin (native) │
+│                  │   control · media · bulk      │                  │
 │  WebView UI      │   LV1 JPEG · LA1 audio · LF1  │  MediaProjection │
 └──────────────────┘                               └──────────────────┘
 ```
 
-- **`core/`** — Rust protocol crate shared by both sides: framing (`LV1` video, `LA1` audio, `LF1` file chunks), pairing, discovery.
+- **`core/`** — Rust protocol crate shared by both sides: framing (`LV1` video, `LA1` audio, `LF1` file chunks), pairing, TLS identities, three-lane QoS and discovery beacons.
 - **`desktop/`** — Tauri 2 with a React + TypeScript UI, native window drops, Rust backend for the link, updates and hotkeys.
 - **`android/`** — Kotlin, no heavyweight dependencies: `MediaProjection` capture, `AccessibilityService` for taps and typing, an input method for the keyboard.
 
-One WebSocket carries everything: control JSON and binary frames are multiplexed behind a lock-guarded writer, with a backpressure-aware sender.
+One mutually authenticated TLS 1.3 WebSocket carries everything. A three-lane writer schedules it: control frames (input, clipboard, pings) jump the queue, media frames keep only the newest few and drop stale ones, and bulk traffic (files, photos) waits behind both with bounded queues and backpressure. Pairing pins the certificate key on both sides; the phone shows a security code derived from the desktop certificate so a mismatch is visible before the PIN is sent.
 
 ## 🛠️ Build
 
@@ -113,7 +113,7 @@ cargo test
 ## 🗺️ Roadmap
 
 - [ ] Hardware H.264 encoding (scrcpy-level CPU usage)
-- [ ] TLS on the link socket and a rotating PIN
+- [ ] Rotating pairing PIN
 - [ ] Signed and notarized macOS build
 - [ ] Multi-phone switching
 - [ ] Wayland-friendly screen path on Linux
@@ -150,7 +150,7 @@ No cloud, no accounts, no telemetry. All traffic stays on your local network.
 
 <details>
 <summary><b>Is the connection encrypted?</b></summary>
-Not yet — video, audio, input and clipboard ride plain WebSocket on your local network, and the 4-digit PIN gates pairing. Use Lynko on networks you trust, and treat public or shared Wi-Fi as off-limits until TLS lands.
+Yes. Pairing and the link run over TLS 1.3 on your local network. Each install generates a certificate key; pairing pins the other side's key, and the phone shows a 6-digit security code derived from the desktop certificate so you can compare it before sending the PIN. Discovery advertises only the public key fingerprint, never the PIN.
 </details>
 
 <details>
@@ -160,7 +160,7 @@ It stops someone else on the same network from pairing with your phone silently.
 
 <details>
 <summary><b>The phone never shows up</b></summary>
-Check that both devices are on the same subnet and that the phone's Wi-Fi allows multicast. On Windows, allow Lynko through the firewall for private networks. Guest networks that isolate clients (AP isolation) block discovery entirely.
+Check that both devices are on the same subnet. Lynko uses mDNS first and falls back to UDP broadcast beacons (port 7915) when multicast is blocked. On Windows, allow Lynko through the firewall for private networks; guest networks that isolate clients (AP isolation) block all local discovery.
 </details>
 
 <details>

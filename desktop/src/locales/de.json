@@ -63,7 +63,8 @@
     "share_declined": "Auf dem Desktop abgelehnt",
     "share_disconnected": "Desktop getrennt",
     "share_timeout": "Übertragung zeitlich abgelaufen",
-    "share_size_limit": "Wähle eine lokale Datei mit bekannter Größe, bis zu 1 GB."
+    "share_size_limit": "Wähle eine lokale Datei mit bekannter Größe, bis zu 1 GB.",
+    "security_code": "Sicherheitscode: {code}"
   },
   "desktop": {
     "nav_devices": "Geräte",
@@ -163,6 +164,7 @@
     "replying_to": "Antwort an",
     "screen_sub": "Dein Telefonbildschirm, mit lokaler Steuerung.",
     "screen_title": "Bildschirm",
+    "security_code": "Sicherheitscode: {code} – stimmt er mit dem Telefon überein?",
     "status_connected": "Verbunden",
     "stop": "Stopp",
     "stop_audio": "Telefon-Audio stoppen",

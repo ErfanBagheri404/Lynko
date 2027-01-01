@@ -63,7 +63,8 @@
     "share_declined": "Rifiutato sul desktop",
     "share_disconnected": "Desktop disconnesso",
     "share_timeout": "Trasferimento scaduto",
-    "share_size_limit": "Scegli un file locale con dimensione nota, fino a 1 GB."
+    "share_size_limit": "Scegli un file locale con dimensione nota, fino a 1 GB.",
+    "security_code": "Codice di sicurezza: {code}"
   },
   "desktop": {
     "nav_devices": "Dispositivi",
@@ -163,6 +164,7 @@
     "replying_to": "Risposta a",
     "screen_sub": "La schermata del tuo telefono, con controlli locali.",
     "screen_title": "Schermo",
+    "security_code": "Codice di sicurezza: {code} — verifica che corrisponda a quello del telefono",
     "status_connected": "Connesso",
     "stop": "Ferma",
     "stop_audio": "Ferma audio del telefono",

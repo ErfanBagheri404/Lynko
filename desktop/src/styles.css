@@ -915,6 +915,14 @@ input.field:focus {
   border-color: var(--signal-line);
 }
 
+.pin-security-code {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--ink0);
+  letter-spacing: 0.02em;
+  text-align: center;
+  margin-bottom: 10px;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;

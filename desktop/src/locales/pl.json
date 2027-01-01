@@ -63,7 +63,8 @@
     "share_declined": "Odrzucono na komputerze",
     "share_disconnected": "Komputer rozłączony",
     "share_timeout": "Przekroczono czas transferu",
-    "share_size_limit": "Wybierz lokalny plik o znanym rozmiarze, do 1 GB."
+    "share_size_limit": "Wybierz lokalny plik o znanym rozmiarze, do 1 GB.",
+    "security_code": "Kod bezpieczeństwa: {code}"
   },
   "desktop": {
     "nav_devices": "Urządzenia",
@@ -163,6 +164,7 @@
     "replying_to": "Odpowiedź do",
     "screen_sub": "Ekran telefonu z lokalnymi elementami sterującymi.",
     "screen_title": "Ekran",
+    "security_code": "Kod bezpieczeństwa: {code} — sprawdź, czy zgadza się z kodem na telefonie",
     "status_connected": "Połączono",
     "stop": "Zatrzymaj",
     "stop_audio": "Zatrzymaj audio telefonu",

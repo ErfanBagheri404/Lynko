@@ -63,7 +63,8 @@
     "share_declined": "Rechazado en el escritorio",
     "share_disconnected": "Escritorio desconectado",
     "share_timeout": "Transferencia expirada",
-    "share_size_limit": "Elige un archivo local con tamaño conocido, hasta 1 GB."
+    "share_size_limit": "Elige un archivo local con tamaño conocido, hasta 1 GB.",
+    "security_code": "Código de seguridad: {code}"
   },
   "desktop": {
     "nav_devices": "Dispositivos",
@@ -163,6 +164,7 @@
     "replying_to": "Respondiendo a",
     "screen_sub": "La pantalla de tu teléfono, con controles locales.",
     "screen_title": "Pantalla",
+    "security_code": "Código de seguridad: {code}: comprueba que coincide con el del teléfono",
     "status_connected": "Conectado",
     "stop": "Detener",
     "stop_audio": "Detener audio del teléfono",

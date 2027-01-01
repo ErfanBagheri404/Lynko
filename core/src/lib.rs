@@ -1,17 +1,30 @@
 //! Lynko shared protocol — used by the desktop (Tauri) and the phone
-//! companion (Kotlin via JNI, or the Rust simulator during development).
+//! companion (Kotlin, or the Rust simulator during development).
 
 use serde::{Deserialize, Serialize};
 
-/// Protocol version exchanged during pairing. Mismatching majors are
-/// incompatible; minors are compatible.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub mod discovery;
+pub mod qos;
+pub mod tls;
+
+pub use discovery::{pairing_security_code, DiscoveryBeacon, BEACON_VERSION, DISCOVERY_PORT};
+pub use qos::{
+    classify_frame, DropOldestQueue, QosLane, BULK_QUEUE_CAPACITY, CONTROL_QUEUE_CAPACITY,
+    MEDIA_QUEUE_CAPACITY,
+};
+pub use tls::{extract_spki, sha256_hex, spki_sha256, LocalIdentity};
+
+/// Protocol version exchanged during pairing and the `hello` frame.
+/// Version 2 requires TLS 1.3 with pinned certificates and includes the UDP
+/// discovery fallback; version 1 plaintext endpoints are not accepted.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// mDNS service type phones advertise.
 pub const SERVICE_TYPE: &str = "_lynko._tcp.local.";
 
-/// Default ports. Pairing is plain HTTP on `pair_port`, the control link is a
-/// WebSocket on `link_port`.
+/// Default ports. Pairing is HTTPS on `pair_port`, the control link is a
+/// pinned WSS (TLS 1.3) on `link_port`, and LAN discovery also uses UDP
+/// `DISCOVERY_PORT` when mDNS is unavailable.
 pub const PAIR_PORT: u16 = 7912;
 pub const LINK_PORT: u16 = 7913;
 
@@ -142,6 +155,10 @@ pub struct PairResponse {
     /// HTTP port for the LocalSend-style transfer server (0 = unsupported).
     #[serde(default)]
     pub transfer_port: u16,
+    /// Hex SHA-256 of the phone's TLS SPKI. The desktop also records the
+    /// fingerprint it saw on the wire; if both are present they must match.
+    #[serde(default)]
+    pub fingerprint: String,
 }
 
 /// Commands desktop → phone over the control link (JSON text frames).
@@ -686,7 +703,15 @@ mod tests {
         let json = serde_json::to_string(&req).unwrap();
         let back: PairRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(back.pin, "1234");
-        assert_eq!(back.protocol_version, 1);
+        assert_eq!(back.protocol_version, 2);
+    }
+
+    #[test]
+    fn pair_response_back_compat_fingerprint() {
+        let old = r#"{"ok":true,"error":null,"device_name":"Phone","capabilities":{},"link_port":7913,"transfer_port":53317}"#;
+        let parsed: PairResponse = serde_json::from_str(old).unwrap();
+        assert!(parsed.ok);
+        assert!(parsed.fingerprint.is_empty());
     }
 
     #[test]

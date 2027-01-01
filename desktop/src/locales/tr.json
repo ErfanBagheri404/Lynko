@@ -63,7 +63,8 @@
     "share_declined": "Masaüstünde reddedildi",
     "share_disconnected": "Masaüstü bağlantısı kesildi",
     "share_timeout": "Aktarım zaman aşımına uğradı",
-    "share_size_limit": "Boyutu bilinen yerel bir dosya seç, en fazla 1 GB."
+    "share_size_limit": "Boyutu bilinen yerel bir dosya seç, en fazla 1 GB.",
+    "security_code": "Güvenlik kodu: {code}"
   },
   "desktop": {
     "nav_devices": "Cihazlar",
@@ -163,6 +164,7 @@
     "replying_to": "Yanıtlanan",
     "screen_sub": "Telefon ekranın, yerel denetimlerle.",
     "screen_title": "Ekran",
+    "security_code": "Güvenlik kodu: {code} — telefonunuzdaki kodla eşleştiğini doğrulayın",
     "status_connected": "Bağlı",
     "stop": "Durdur",
     "stop_audio": "Telefon sesini durdur",
