@@ -267,7 +267,10 @@ class ScreenSession(
                 // Adaptive fps cap with LATEST-wins: when frames arrive faster
                 // than the current interval (30fps healthy → backs off to
                 // 15fps under link pressure), skip them — the next frame is
-                // fresher, never queue stale.
+                // fresher, never queue stale. The skip must stay INSIDE the
+                // try: returning before finally would leak the acquired
+                // Image, and after maxImages (4) leaks acquireLatestImage()
+                // returns null forever, silently killing the mirror.
                 val now = System.currentTimeMillis()
                 if (now - lastFrameAt < frameIntervalMs) return@setOnImageAvailableListener
                 lastFrameAt = now
