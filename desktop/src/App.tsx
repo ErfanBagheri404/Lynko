@@ -13,6 +13,7 @@ import {mapKey} from './enhancements/keyboard.mjs';
 import {filterNotification, isAppSuppressed} from './enhancements/logic.mjs';
 import {HealthPanel, FeatureControls, PrivacyControls} from './enhancements/Panels';
 import {PhoneView} from './enhancements/PhoneView';
+import {ClipboardPanel, ClipboardFirstCopyModal} from './enhancements/ClipboardPanel';
 import {UpdatePrompt, UpdateSection} from './enhancements/Update';
 import {QualitySection, presetDims} from './enhancements/Quality';
 import {text as extra, type EnhancementKey} from './enhancements/strings';
@@ -73,11 +74,18 @@ interface Device {
   caps: Capabilities;
   paired: boolean;
   online: boolean;
+  /** Stable install id shared by mDNS TXT `did` and `/info`; correlates USB + Wi-Fi rows. */
+  phone_id?: string;
 }
 
 interface LinkState {
   connected: boolean;
   device_id?: string;
+  /** Which route actually came up: direct LAN WebSocket or adb USB forward. */
+  transport?: "wifi" | "usb";
+  /** true when a Wi-Fi dial failed and the link fell back to the USB forward. */
+  fallback?: boolean;
+  address?: string;
   mirror?: boolean;
   locked?: boolean;
   /** phone-side: a11y bound — false means taps/swipes are dead */
@@ -108,7 +116,7 @@ interface NoteItem {
   notifId?: number;
 }
 
-type View = "devices" | "screen" | "files" | "phone" | "notifications" | "health" | "settings";
+type View = "devices" | "screen" | "clipboard" | "files" | "phone" | "notifications" | "health" | "settings";
 
 /* ------------------------------------------------------------------ */
 /* toast system                                                         */
@@ -266,7 +274,7 @@ export default function App() {
   }, []);
 
   const connectedDevice = link.connected && link.device_id
-    ? devices.find((d) => d.id === link.device_id) ?? null
+    ? devices.find((d) => d.id === link.device_id) ?? devices.find((d) => d.linked) ?? null
     : null;
 
   // Live view of `link` for use inside []-scoped event handlers (which
@@ -420,12 +428,21 @@ export default function App() {
       } else if (ev.t === "battery") {
         setBattery({ pct: ev.d.pct as number, charging: ev.d.charging as boolean });
       } else if (ev.t === "clipboard") {
+        // Phone→PC is automatic: a fresh copy on the phone lands on the PC
+        // clipboard. Phone ClipSync.markLocal suppresses echoes of desktop
+        // writes, so this only fires for a real user copy (no ping-pong).
         if (!readPreferences().clipboard) return;
-        setClipItems((c) => [{ id: ++toastUid, text: ev.d.text as string, source: "phone" as const, at: Date.now() }, ...c].slice(0, 30));
+        const text = typeof ev.d.text === "string" ? ev.d.text : "";
+        if (!text) return;
+        void api.invoke("set_pc_clipboard", { text }).catch(() => {});
+        setClipItems((c) => [{ id: ++toastUid, text, source: "phone" as const, at: Date.now() }, ...c].slice(0, 30));
         toast(tr(prefsLangRef.current, "toasts", "clip_from_phone"), "ok");
       } else if (ev.t === "clipboard_reply") {
         if (!readPreferences().clipboard) return;
-        setClipItems((c) => [{ id: ++toastUid, text: ev.d.text as string, source: "phone" as const, at: Date.now() }, ...c].slice(0, 30));
+        const text = typeof ev.d.text === "string" ? ev.d.text : "";
+        if (!text) return;
+        void api.invoke("set_pc_clipboard", { text }).catch(() => {});
+        setClipItems((c) => [{ id: ++toastUid, text, source: "phone" as const, at: Date.now() }, ...c].slice(0, 30));
         toast(tr(prefsLangRef.current, "toasts", "clip_pull_phone"), "ok");
       } else if (ev.t === "phone_state") {
         const hadControl = linkRef.current.control;
@@ -624,6 +641,7 @@ function Shell(props: ShellProps) {
         </div>
         <NavItem view={view} setView={setView} id="devices" label={T("nav_devices")} Icon={IconDevices} />
         <NavItem view={view} setView={setView} id="screen" label={T("nav_screen")} Icon={IconScreen} />
+        <NavItem view={view} setView={setView} id="clipboard" label={T("nav_clipboard")} Icon={IconClip} />
         <NavItem view={view} setView={setView} id="files" label={T("nav_files")} Icon={IconFiles} />
         <NavItem view={view} setView={setView} id="notifications" label={T("nav_notifications")} Icon={IconNotes} badge={notes.length} />
         <NavItem view={view} setView={setView} id="phone" label={extra(lang,"phoneNav")} Icon={IconMessages} />
@@ -651,6 +669,7 @@ function Shell(props: ShellProps) {
             {view === 'health' && <div className="view"><HealthPanel lang={lang} link={link} lastFrame={props.lastFrame} now={props.now} capable={connectedDevice?.caps.screen_capture} refresh={()=>{void api.invoke('request_status').catch(e=>props.toast(String(e),'err'));}}/></div>}
             {view === "devices" && <DevicesView {...props} />}
             {view === "screen" && <ScreenView {...props} />}
+            {view === "clipboard" && <ClipboardPanel api={api} lang={lang} link={link} device={connectedDevice} prefs={props.prefs} updatePrefs={props.updatePrefs} clipItems={props.clipItems} copyText={props.copyText} toast={props.toast} />}
             {view === "files" && <FilesView {...props} />}
             {view === "phone" && <div className="view"><PhoneView lang={lang} connected={link.connected} caps={connectedDevice?.caps} invoke={api.invoke} on={api.on} toast={props.toast} /></div>}
             {view === "notifications" && <NotificationsView {...props} />}
@@ -711,7 +730,7 @@ function NavItem({ view, setView, id, label, Icon, badge }: {
 /* Devices                                                              */
 /* ------------------------------------------------------------------ */
 
-function DevicesView({ devices, link, toast, lang }: ShellProps) {
+function DevicesView({ devices, link, toast, lang, setView }: ShellProps) {
   const T = (k: string) => tr(lang, "desktop", k);
   const scan = async () => {
     try {
@@ -722,6 +741,7 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
 
   const [pairingDevice, setPairingDevice] = useState<Device | null>(null);
   const [pinInput, setPinInput] = useState("");
+  const [firstCopyDevice, setFirstCopyDevice] = useState<Device | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState("");
   const RELEASE_URL = "https://github.com/ErfanBagheri404/Lynko/releases/latest";
 
@@ -758,8 +778,14 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
   const submitPin = async () => {
     if (!pairingDevice || !pinInput.trim()) return;
     try {
-      await api.invoke("pair_device", { deviceId: pairingDevice.id, pin: pinInput.trim(), desktopName: "Desktop" });
-      toast(tr(lang, "toasts", "paired").replace("{name}", pairingDevice.name), "ok");
+      const paired = await api.invoke<Device>("pair_device", { deviceId: pairingDevice.id, pin: pinInput.trim(), desktopName: "Desktop" });
+      toast(tr(lang, "toasts", "paired").replace("{name}", paired?.name ?? pairingDevice.name), "ok");
+      setPairingDevice(null);
+      setPinInput("");
+      // First-copy pairing flow: as soon as the link is up, prove a real
+      // clipboard round trip and a first phone→PC copy (or show why not).
+      setFirstCopyDevice(paired ?? pairingDevice);
+      return;
     } catch (e) { toast(tr(lang, "toasts", "pair_failed").replace("{e}", String(e)), "err"); }
     setPairingDevice(null);
     setPinInput("");
@@ -853,6 +879,7 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
                   <strong>{d.name}</strong>
                   <span className={d.id.startsWith("usb:") ? "via" : "addr"} title={d.address}>{d.id.startsWith("usb:") ? T("via_usb") : d.address}</span>
                   {d.linked && <span className="linked-tag">{T("status_connected")}</span>}
+                  {d.linked && link.fallback && <span className="via">{extra(lang, "clipBadgeUsbFallback")}</span>}
                 </div>
                 <div className="act">
                   {d.online && (
@@ -912,6 +939,19 @@ function DevicesView({ devices, link, toast, lang }: ShellProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {firstCopyDevice && !pairingDevice && (
+        <ClipboardFirstCopyModal
+          api={api}
+          lang={lang}
+          link={link}
+          device={firstCopyDevice}
+          clipboardEnabled={readPreferences().clipboard}
+          onClose={() => setFirstCopyDevice(null)}
+          onOpenClipboard={() => { setFirstCopyDevice(null); setView("clipboard"); }}
+          onOpenSettings={() => { setFirstCopyDevice(null); setView("settings"); }}
+        />
       )}
     </div>
   );
