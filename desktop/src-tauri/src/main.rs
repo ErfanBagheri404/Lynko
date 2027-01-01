@@ -85,6 +85,11 @@ struct Device {
     online: bool,
     #[serde(default)]
     linked: bool,
+    /// Stable app-install id shared by the phone's mDNS TXT (`did`) and its
+    /// pairing server `/info`. Lets the desktop recognise the same handset on
+    /// Wi-Fi and through an adb USB forward, so one pairing can fail over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phone_id: Option<String>,
 }
 
 /// Handle to the live control link (one phone at a time in v1).
@@ -128,24 +133,75 @@ impl LynkoState {
           let disc = self.discovered.lock().unwrap();
           let paired = self.paired.lock().unwrap();
           let link_id = self.link.lock().unwrap().as_ref().map(|h| h.device_id.clone());
-          let mut out: HashMap<String, Device> = paired
-              .iter()
-              .map(|(k, d)| (k.clone(), Device { online: false, ..d.clone() }))
+          // One phone can be visible twice: its mDNS Wi-Fi entry and a
+          // `usb:<serial>` entry created by adb forward setup. When both carry
+          // the same `phone_id`, show the Wi-Fi row only (advertised address =
+          // what the user expects); the USB entry stays in `discovered` as the
+          // fallback route looked up by `link_candidates`.
+          let wifi_pids: std::collections::HashSet<String> = disc
+              .values()
+              .filter(|d| !d.id.starts_with("usb:") && d.online)
+              .filter_map(|d| d.phone_id.clone())
               .collect();
+          let paired_by_pid: HashMap<String, &Device> = paired
+              .values()
+              .filter_map(|d| d.phone_id.as_ref().map(|p| (p.clone(), d)))
+              .collect();
+          let mut out: HashMap<String, Device> = HashMap::new();
+          for (k, d) in paired.iter() {
+              if d.id.starts_with("usb:") {
+                  if let Some(pid) = &d.phone_id {
+                      if wifi_pids.contains(pid) { continue; }
+                  }
+              }
+              out.insert(k.clone(), Device {
+                  online: false,
+                  paired: true,
+                  linked: false,
+                  ..d.clone()
+              });
+          }
           for (k, d) in disc.iter() {
+              if d.id.starts_with("usb:") {
+                  if let Some(pid) = &d.phone_id {
+                      if wifi_pids.contains(pid) { continue; }
+                  }
+              }
               let mut d = d.clone();
-              if let Some(p) = paired.get(k) {
+              // Pairing is per handset, not per transport: a phone paired
+              // while on USB is already paired when mDNS finds its Wi-Fi entry
+              // (and vice-versa). The stored caps come from the paired alias.
+              let pair = paired.get(k).or_else(|| {
+                  d.phone_id.as_ref().and_then(|pid| paired_by_pid.get(pid).copied())
+              });
+              if let Some(p) = pair {
                   d.paired = true;
                   d.caps = p.caps.clone();
               }
               out.insert(k.clone(), d);
           }
+          // A stale offline cached row (e.g. the mDNS id after Wi-Fi dozed)
+          // should not sit beside the same handset's live USB row.
+          let online_pids: std::collections::HashSet<String> = out
+              .values()
+              .filter(|d| d.online)
+              .filter_map(|d| d.phone_id.clone())
+              .collect();
+          if !online_pids.is_empty() {
+              out.retain(|_, d| d.online || d.phone_id.as_ref().map(|p| !online_pids.contains(p)).unwrap_or(true));
+          }
           // The live-linked device is the one the desktop is talking to right
           // now — flag it so the UI can badge it instead of guessing from
           // `online` (a phone can be online but not the active link target).
+          // If the link was opened on a transport row that is now hidden
+          // behind its sibling (link on USB, mDNS row showing), match by
+          // phone_id so the visible row still carries the connected state.
           if let Some(id) = link_id {
-              if let Some(d) = out.get_mut(&id) {
-                  d.linked = true;
+              let link_pid = disc.get(&id).or_else(|| paired.get(&id)).and_then(|d| d.phone_id.clone());
+              for d in out.values_mut() {
+                  if d.id == id || (link_pid.is_some() && d.phone_id.is_some() && d.phone_id == link_pid) {
+                      d.linked = true;
+                  }
               }
           }
           out.into_values().collect()
@@ -165,7 +221,7 @@ impl LynkoState {
 /// One USB phone entry in the discovered map. Address is always
 /// 127.0.0.1 because adb forwards localhost:791x → device:791x over the
 /// cable; pair/link/transfer code paths are unchanged.
-fn usb_device_entry(serial: &str, model: &str) -> Device {
+fn usb_device_entry(serial: &str, model: &str, phone_id: Option<String>) -> Device {
     Device {
         id: format!("usb:{serial}"),
         name: if model.is_empty() { format!("USB device {serial}") } else { model.to_string() },
@@ -185,7 +241,31 @@ fn usb_device_entry(serial: &str, model: &str) -> Device {
         paired: false,
         online: true,
         linked: false,
+        phone_id,
     }
+}
+
+/// Ask the phone (through the USB forward) for its stable app id. Old phone
+/// builds answer 404, and a phone whose app has not started yet is not
+/// reachable: both yield None and the USB entry simply has no Wi-Fi alias.
+async fn fetch_usb_phone_id() -> Option<String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(1200))
+        .build()
+        .ok()?;
+    let body: serde_json::Value = client
+        .get(host_url("127.0.0.1", PAIR_PORT, "/info"))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    body.get("device_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// Poll `adb devices` every 2s. On appear: set up the three port forwards
@@ -241,13 +321,25 @@ fn start_usb_watch(app: AppHandle) {
                     if let Some(d) = disc.get_mut(&id) {
                         if !d.online { d.online = true; changed = true; }
                     }
+                    let needs_pid = disc.get(&id).map(|d| d.phone_id.is_none()).unwrap_or(false);
+                    drop(disc);
+                    // The app may have started after adb first saw the cable.
+                    if needs_pid {
+                        if let Some(pid) = tauri::async_runtime::block_on(fetch_usb_phone_id()) {
+                            if let Some(d) = state.discovered.lock().unwrap().get_mut(&id) {
+                                d.phone_id = Some(pid);
+                                changed = true;
+                            }
+                        }
+                    }
                     continue;
                 }
                 match tauri::async_runtime::block_on(adb::setup_forwards(&dev.serial)) {
                     Ok(()) => {
+                        let phone_id = tauri::async_runtime::block_on(fetch_usb_phone_id());
                         state.discovered.lock().unwrap().insert(
                             id.clone(),
-                            usb_device_entry(&dev.serial, &dev.model),
+                            usb_device_entry(&dev.serial, &dev.model, phone_id),
                         );
                         if let Some(a) = state.app.lock().unwrap().as_ref() {
                             let _ = a.emit("log", serde_json::json!({ "msg": format!("usb device connected: {}", dev.model) }));
@@ -335,9 +427,13 @@ fn start_discovery(app: AppHandle) {
                         .map(|p| Capabilities::from_txt(p.val_str()))
                         .unwrap_or_default();
                     let id = info.get_fullname().to_string();
+                    let phone_id = info
+                        .get_property("did")
+                        .map(|p| p.val_str().trim().to_string())
+                        .filter(|s| !s.is_empty());
                     state.discovered.lock().unwrap().insert(
                         id.clone(),
-                        Device { id, name, address, caps, paired: false, online: true, linked: false },
+                        Device { id, name, address, caps, paired: false, online: true, linked: false, phone_id },
                     );
                     state.emit_devices();
                 }
@@ -451,6 +547,73 @@ fn forget_device(state: State<'_, LynkoState>, device_id: String) -> Result<(), 
 /* control link — async WebSocket to the phone                         */
 /* ------------------------------------------------------------------ */
 
+/// Ordered dial candidates for one paired handset: **direct Wi-Fi first**,
+/// then the adb USB forward (`127.0.0.1`) as fallback. The two entries are
+/// correlated by `phone_id`; without it we only know the entry's own address.
+/// Unit-tested in `transport_tests` without needing real Wi-Fi + cable.
+fn link_candidates(state: &LynkoState, device: &Device) -> Vec<(String, &'static str)> {
+    fn is_usb(d: &Device) -> bool { d.address == "127.0.0.1" || d.id.starts_with("usb:") }
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    fn push(out: &mut Vec<(String, &'static str)>, addr: String, transport: &'static str) {
+        if !addr.is_empty() && addr != "unknown" && !out.iter().any(|(a, _)| *a == addr) {
+            out.push((addr, transport));
+        }
+    }
+    // 1. Direct LAN address (own entry, or a paired/discovered Wi-Fi alias of
+    //    the same handset when this row came from USB).
+    if !is_usb(device) {
+        push(&mut out, device.address.clone(), "wifi");
+    }
+    if let Some(pid) = device.phone_id.as_deref() {
+        {
+            let disc = state.discovered.lock().unwrap();
+            if let Some(sib) = disc.values().find(|d| !is_usb(d) && d.online && d.phone_id.as_deref() == Some(pid)) {
+                push(&mut out, sib.address.clone(), "wifi");
+            }
+            if !is_usb(device) {
+                if disc.values().any(|d| is_usb(d) && d.online && d.phone_id.as_deref() == Some(pid)) {
+                    push(&mut out, "127.0.0.1".into(), "usb");
+                }
+            }
+        }
+        if is_usb(device) {
+            // USB-paired phone: try its remembered Wi-Fi address first, when
+            // we know it, then the cable.
+            let paired = state.paired.lock().unwrap();
+            if let Some(sib) = paired.values().find(|d| !is_usb(d) && d.phone_id.as_deref() == Some(pid)) {
+                push(&mut out, sib.address.clone(), "wifi");
+            }
+        }
+    }
+    // 2. The cable itself.
+    if is_usb(device) {
+        push(&mut out, "127.0.0.1".into(), "usb");
+    }
+    if out.is_empty() {
+        push(&mut out, device.address.clone(), "wifi");
+    }
+    out
+}
+
+/// Find the visible row for a device id. Reconnect timers keep the id they
+/// started with, but once the same handset's other transport row takes over
+/// (mDNS row replaces a USB row or vice-versa) that id is hidden by `merged`.
+/// Resolve it through `phone_id` to the row the user can actually see.
+fn resolve_device(state: &LynkoState, device_id: &str) -> Option<Device> {
+    let merged = state.merged();
+    if let Some(d) = merged.iter().find(|d| d.id == device_id) {
+        return Some(d.clone());
+    }
+    let pid = {
+        let disc = state.discovered.lock().unwrap();
+        let paired = state.paired.lock().unwrap();
+        disc.get(device_id).or_else(|| paired.get(device_id)).and_then(|d| d.phone_id.clone())
+    }?;
+    merged.iter().find(|d| d.phone_id.as_deref() == Some(pid.as_str()) && d.online)
+        .or_else(|| merged.iter().find(|d| d.phone_id.as_deref() == Some(pid.as_str())))
+        .cloned()
+}
+
 fn connect_inner(state: &LynkoState, device_id: &str) -> Result<(), String> {
     {
         let link = state.link.lock().unwrap();
@@ -459,10 +622,7 @@ fn connect_inner(state: &LynkoState, device_id: &str) -> Result<(), String> {
         }
     }
 
-    let device = {
-        let merged = state.merged();
-        merged.into_iter().find(|d| d.id == device_id).ok_or("unknown device")?
-    };
+    let device = resolve_device(state, device_id).ok_or("unknown device")?;
     // mDNS expiry is unreliable (Android dozes multicast) — a paired device
     // that stopped advertising may still be reachable at its cached address.
     // Try the dial anyway; run_link reports the failure if it's really gone.
@@ -477,15 +637,18 @@ fn connect_inner(state: &LynkoState, device_id: &str) -> Result<(), String> {
     { let mut link = state.link.lock().unwrap(); *link = Some(LinkHandle { device_id: device.id.clone(), device_name: device.name.clone(), device_address: device.address.clone(), tx: tx.clone(), alive: alive.clone() }); }
 
     let gen = state.link_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = app.emit("log", serde_json::json!({ "msg": format!("link connecting to {} ({})", device.name, device.address) }));
+    let candidates = link_candidates(state, &device);
+    let route_preview = candidates.iter().map(|(a, t)| format!("{} {a}", t)).collect::<Vec<_>>().join(" → ");
+    let _ = app.emit("log", serde_json::json!({ "msg": format!("link connecting to {} ({})", device.name, route_preview) }));
 
-    tauri::async_runtime::spawn(run_link(app.clone(), device, tx, rx, alive.clone(), gen));
+    tauri::async_runtime::spawn(run_link(app.clone(), device, candidates, tx, rx, alive.clone(), gen));
     Ok(())
 }
 
 async fn run_link(
     app: AppHandle,
     device: Device,
+    candidates: Vec<(String, &'static str)>,
     _tx: tokio_mpsc::Sender<Message>,
     mut rx: tokio_mpsc::Receiver<Message>,
     alive: Arc<AtomicBool>,
@@ -493,38 +656,61 @@ async fn run_link(
 ) {
     use tauri::{Emitter, Manager};
 
-    let url = format!("ws://{}:{}/link", ws_host(&device.address), LINK_PORT);
-    // A paired phone that went away keeps a cached address; the OS TCP dial
-    // can hang ~20s and the UI sits on "Connecting…" with no way out. Cap it.
-    let dial = tokio::time::timeout(
-        Duration::from_secs(8),
-        tokio_tungstenite::connect_async(&url),
-    )
-    .await;
-    let ws_stream = match dial {
-        Ok(Ok((s, _))) => s,
-
-        Err(_) => {
-            let _ = app.emit("log", serde_json::json!({ "msg": format!("link timed out: {}", device.address) }));
-            alive.store(false, Ordering::SeqCst);
-            let _ = app.emit("link_state", serde_json::json!({ "connected": false }));
-            spawn_reconnect(app.clone(), device.id.clone(), gen);
-            return;
+    // Direct-first fallback: walk the candidate routes in order (Wi-Fi then
+    // adb-USB). Each dial is capped — a stale cached address can hang the OS
+    // TCP connect ~20s and leave the UI on "Connecting…" forever.
+    let mut chosen = None;
+    let mut used_addr = device.address.clone();
+    let mut used_transport = "wifi";
+    let mut used_fallback = false;
+    for (idx, (addr, transport)) in candidates.iter().enumerate() {
+        let url = format!("ws://{}:{}/link", ws_host(addr), LINK_PORT);
+        let cap = if *transport == "usb" { Duration::from_secs(4) } else { Duration::from_secs(6) };
+        match tokio::time::timeout(cap, tokio_tungstenite::connect_async(&url)).await {
+            Ok(Ok((s, _))) => {
+                used_addr = addr.clone();
+                used_transport = transport;
+                used_fallback = idx > 0;
+                chosen = Some(s);
+                break;
+            }
+            Err(_) => {
+                let _ = app.emit("log", serde_json::json!({ "msg": format!("link timed out on {transport} route ({addr})") }));
+            }
+            Ok(Err(e)) => {
+                let _ = app.emit("log", serde_json::json!({ "msg": format!("link failed on {transport} route ({addr}): {e}") }));
+            }
         }
-        Ok(Err(e)) => {
-            let _ = app.emit("log", serde_json::json!({ "msg": format!("link failed: {e}") }));
-            alive.store(false, Ordering::SeqCst);
-            let _ = app.emit("link_state", serde_json::json!({ "connected": false }));
-            // Dial failed (e.g. VPN just came up) — retry with backoff instead
-            // of silently giving up. The phone's VpnGuard recreates its
-            // listeners within ~1s of a network change.
-            spawn_reconnect(app.clone(), device.id.clone(), gen);
-            return;
-        }
+    }
+    let Some(ws_stream) = chosen else {
+        alive.store(false, Ordering::SeqCst);
+        let _ = app.emit("link_state", serde_json::json!({ "connected": false }));
+        let _ = app.emit("log", serde_json::json!({ "msg": format!("link failed: no reachable route to {}", device.name) }));
+        // Dial failed (e.g. VPN just came up) — retry with backoff instead
+        // of silently giving up. The phone's VpnGuard recreates its
+        // listeners within ~1s of a network change.
+        spawn_reconnect(app.clone(), device.id.clone(), gen);
+        return;
     };
 
-    let _ = app.emit("link_state", serde_json::json!({ "connected": true, "device_id": &device.id }));
-    let _ = app.emit("log", serde_json::json!({ "msg": format!("link UP to {}", device.name) }));
+    // File uploads reuse LinkHandle.device_address; point it at the transport
+    // that actually came up (USB fallback => 127.0.0.1) so LocalSend prepare/
+    // upload uses the same working route as the control link.
+    {
+        let state = app.state::<LynkoState>();
+        let mut link = state.link.lock().unwrap();
+        if let Some(l) = link.as_mut() {
+            if l.device_id == device.id { l.device_address = used_addr.clone(); }
+        }
+    }
+    let _ = app.emit("link_state", serde_json::json!({
+        "connected": true,
+        "device_id": &device.id,
+        "transport": used_transport,
+        "fallback": used_fallback,
+        "address": used_addr,
+    }));
+    let _ = app.emit("log", serde_json::json!({ "msg": format!("link UP to {} via {}{}", device.name, used_transport, if used_fallback { " fallback" } else { "" }) }));
     app.state::<LynkoState>().emit_devices();
 
     let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -719,8 +905,16 @@ fn send_cmd(state: &LynkoState, cmd: &Command) -> Result<(), String> {
     l.tx.try_send(Message::text(json)).map_err(|e| e.to_string())
 }
 
+/// Wire cap for clipboard text, shared with Android `ClipSync.MAX_TEXT_BYTES`.
+/// Keeps a copied log/dump from blocking the single control WebSocket.
+const MAX_CLIP_BYTES: usize = 64 * 1024;
+
 #[tauri::command]
 fn send_copy(state: State<'_, LynkoState>, text: String) -> Result<(), String> {
+    if text.is_empty() { return Err("clipboard text is empty".into()); }
+    if text.len() > MAX_CLIP_BYTES {
+        return Err(format!("clipboard text is {} bytes; limit is {} KiB", text.len(), MAX_CLIP_BYTES / 1024));
+    }
     send_cmd(&state, &Command::Copy { text })
 }
 
@@ -1743,6 +1937,188 @@ async fn download_update(app: tauri::AppHandle, url: String) -> Result<String, S
     std::fs::remove_file(&path).ok();
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    fn dev(id: &str, name: &str, address: &str, phone_id: Option<&str>) -> Device {
+        Device {
+            id: id.into(), name: name.into(), address: address.into(),
+            caps: Capabilities::default(), paired: false, online: true, linked: false,
+            phone_id: phone_id.map(str::to_string),
+        }
+    }
+
+    fn state(discovered: Vec<Device>, paired: Vec<Device>) -> LynkoState {
+        LynkoState {
+            discovered: Mutex::new(discovered.into_iter().map(|d| (d.id.clone(), d)).collect()),
+            paired: Mutex::new(paired.into_iter().map(|d| (d.id.clone(), d)).collect()),
+            link: Mutex::new(None),
+            app: Mutex::new(None),
+            link_gen: AtomicU64::new(0),
+            auto_reconnect: AtomicBool::new(false),
+            latest_frame: Mutex::new(Vec::new()),
+            frame_seq: AtomicU64::new(0),
+        }
+    }
+
+    #[test]
+    fn wifi_paired_phone_tries_direct_wifi_then_usb_alias() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-1"));
+        let mut usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-1"));
+        usb.paired = false;
+        let mut paired = wifi.clone(); paired.paired = true;
+        let st = state(vec![wifi.clone(), usb.clone()], vec![paired]);
+        let merged = st.merged();
+        // One handset, one row: the Wi-Fi row, shown paired via its own pairing.
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, wifi.id);
+        assert!(merged[0].paired && merged[0].online);
+        assert_eq!(
+            link_candidates(&st, &merged[0]),
+            vec![("192.168.1.50".to_string(), "wifi"), ("127.0.0.1".to_string(), "usb")]
+        );
+    }
+
+    #[test]
+    fn usb_paired_phone_prefers_direct_wifi_when_mdns_finds_it() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-2"));
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-2"));
+        let mut paired_usb = usb.clone(); paired_usb.paired = true; paired_usb.caps.clipboard_sync = true;
+        let st = state(vec![wifi.clone(), usb.clone()], vec![paired_usb.clone()]);
+        let merged = st.merged();
+        assert_eq!(merged.len(), 1, "USB row is folded into the mDNS row");
+        let row = &merged[0];
+        assert_eq!(row.id, wifi.id);
+        assert!(row.paired, "pairing made over USB applies to the Wi-Fi row");
+        assert!(row.caps.clipboard_sync, "caps come from the paired alias");
+        assert_eq!(
+            link_candidates(&st, row),
+            vec![("192.168.1.50".to_string(), "wifi"), ("127.0.0.1".to_string(), "usb")]
+        );
+    }
+
+    #[test]
+    fn usb_only_phone_with_cached_wifi_still_tries_wifi_first() {
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-3"));
+        let mut cached_wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.77", Some("did-3"));
+        cached_wifi.online = false;
+        let mut paired_usb = usb.clone(); paired_usb.paired = true;
+        let mut paired_wifi = cached_wifi.clone(); paired_wifi.paired = true;
+        let st = state(vec![usb.clone()], vec![paired_usb, paired_wifi]);
+        let candidates = link_candidates(&st, &usb);
+        assert_eq!(
+            candidates,
+            vec![("192.168.1.77".to_string(), "wifi"), ("127.0.0.1".to_string(), "usb")],
+            "direct-first: remembered Wi-Fi address precedes the cable"
+        );
+        let merged = st.merged();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, usb.id);
+        assert!(merged[0].paired && merged[0].online);
+    }
+
+    #[test]
+    fn wifi_only_phone_has_no_usb_candidate() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-4"));
+        let mut paired = wifi.clone(); paired.paired = true;
+        let st = state(vec![wifi.clone()], vec![paired]);
+        assert_eq!(
+            link_candidates(&st, &wifi),
+            vec![("192.168.1.50".to_string(), "wifi")],
+            "no cable sibling means no bogus 127.0.0.1 route"
+        );
+    }
+
+    #[test]
+    fn usb_only_phone_without_wifi_alias_goes_straight_to_cable() {
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-5"));
+        let mut paired = usb.clone(); paired.paired = true;
+        let st = state(vec![usb.clone()], vec![paired]);
+        assert_eq!(link_candidates(&st, &usb), vec![("127.0.0.1".to_string(), "usb")]);
+    }
+
+    #[test]
+    fn legacy_devices_without_phone_id_are_not_merged() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", None);
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", None);
+        let st = state(vec![wifi.clone(), usb.clone()], vec![]);
+        assert_eq!(st.merged().len(), 2, "without did, rows are only merged by exact id");
+        assert_eq!(link_candidates(&st, &usb), vec![("127.0.0.1".to_string(), "usb")]);
+    }
+
+    #[test]
+    fn offline_cached_wifi_row_hides_behind_live_usb_sibling() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-6"));
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-6"));
+        let mut paired_wifi = wifi.clone(); paired_wifi.paired = true;
+        let mut paired_usb = usb.clone(); paired_usb.paired = true;
+        let st = state(vec![usb.clone()], vec![paired_wifi, paired_usb]);
+        let merged = st.merged();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, usb.id);
+        assert!(merged[0].online);
+    }
+
+    #[test]
+    fn hidden_transport_id_resolves_to_visible_sibling() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-7"));
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-7"));
+        let mut paired_usb = usb.clone(); paired_usb.paired = true;
+        let st = state(vec![wifi.clone(), usb.clone()], vec![paired_usb]);
+        // The USB row is folded into the Wi-Fi row, but a reconnect timer may
+        // still hold the old USB id.
+        let resolved = resolve_device(&st, &usb.id).expect("should resolve via phone_id");
+        assert_eq!(resolved.id, wifi.id);
+        assert_eq!(resolved.address, "192.168.1.50");
+        assert!(resolved.paired);
+        assert!(resolve_device(&st, "usb:gone").is_none());
+    }
+
+    #[test]
+    fn linked_flag_matches_sibling_row_when_link_started_on_hidden_transport() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-8"));
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-8"));
+        let mut paired_usb = usb.clone(); paired_usb.paired = true;
+        let mut st = state(vec![wifi.clone(), usb.clone()], vec![paired_usb]);
+        let (tx, _rx) = tokio_mpsc::channel(1);
+        *st.link.lock().unwrap() = Some(LinkHandle {
+            device_id: usb.id.clone(), device_name: usb.name.clone(), device_address: usb.address.clone(),
+            tx, alive: Arc::new(AtomicBool::new(true)),
+        });
+        let merged = st.merged();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, wifi.id);
+        assert!(merged[0].linked, "visible Wi-Fi row is flagged linked for a USB-started link");
+    }
+
+    #[test]
+    fn linked_flag_matches_sibling_row_when_wifi_link_hides_usb_row() {
+        let wifi = dev("phone._lynko._tcp.local.", "Phone", "192.168.1.50", Some("did-9"));
+        let usb = dev("usb:abc", "Phone", "127.0.0.1", Some("did-9"));
+        let mut st = state(vec![usb.clone(), wifi.clone()], vec![]);
+        let (tx, _rx) = tokio_mpsc::channel(1);
+        *st.link.lock().unwrap() = Some(LinkHandle {
+            device_id: wifi.id.clone(), device_name: wifi.name.clone(), device_address: wifi.address.clone(),
+            tx, alive: Arc::new(AtomicBool::new(true)),
+        });
+        let merged = st.merged();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, wifi.id);
+        assert!(merged[0].linked);
+    }
+
+    #[test]
+    fn old_pairs_json_without_phone_id_still_deserializes() {
+        let old = r#"{"phone._lynko._tcp.local.":{"id":"phone._lynko._tcp.local.","name":"Phone","address":"192.168.1.50","caps":{},"paired":true,"online":false}}"#;
+        let parsed: HashMap<String, Device> = serde_json::from_str(old).unwrap();
+        let d = parsed.values().next().unwrap();
+        assert_eq!(d.phone_id, None);
+        assert!(d.paired);
+    }
 }
 
 #[cfg(test)]
