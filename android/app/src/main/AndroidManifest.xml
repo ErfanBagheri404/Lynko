@@ -112,6 +112,7 @@
         <!-- Minimal IME: desktop keyboard input without root -->
         <service
             android:name=".LynkoIME"
+            android:label="Lynko Keyboard"
             android:permission="android.permission.BIND_INPUT_METHOD"
             android:exported="true">
             <intent-filter>

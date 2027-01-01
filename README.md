@@ -8,7 +8,7 @@
 
 An open-source alternative to Samsung Flow and AirDroid. Mirror, control and move files with **any Android phone** from Windows, Linux or macOS — over your own Wi-Fi.
 
-**No USB · No ADB · No root · No cloud · No account**
+**No USB or ADB needed · No root · No cloud · No account**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-2A2E33?labelColor=16181A)](https://github.com/ErfanBagheri404/Lynko/releases)
 [![Release](https://img.shields.io/github/v/release/ErfanBagheri404/Lynko?logo=github&labelColor=16181A&color=FFB454)](https://github.com/ErfanBagheri404/Lynko/releases)
@@ -32,7 +32,7 @@ An open-source alternative to Samsung Flow and AirDroid. Mirror, control and mov
 | **Mouse → touch** | Click, scroll, swipe and long-press on the phone screen |
 | **Keyboard → phone** | Type into any app through the Lynko input method |
 | **Audio** | Phone audio on your PC speakers — 16 kHz mono, Android 10+ |
-| **Clipboard sync** | Copy on either device, paste on the other; both directions |
+| **Clipboard sync** | Copy on either device, paste on the other; both directions. A first-copy test verifies a new pairing. Android 10+ needs Lynko Keyboard active for background sync. |
 | **File transfer** | Drag & drop PC → phone, or send from the phone → PC with a consent prompt and SHA-256 check |
 | **Notifications** | Phone notifications on the desktop, with quick reply |
 | **Status** | Battery level, charging state and connection quality |
@@ -70,9 +70,10 @@ Releases are published from `v*` tags; every push to `main` builds artifacts wit
 1. Install or unzip Lynko and open it on the same Wi-Fi.
 2. Your phone appears in the list. Click **Pair**.
 3. Type the 4-digit code shown on the phone.
-4. Screen, input, clipboard, files and audio are live.
+4. The first-copy test checks clipboard sync in both directions; Skip never blocks the link.
+5. Screen, input, clipboard, files and audio are live.
 
-> 💡 Both devices must be on the same LAN. If Windows asks about the firewall on first launch, allow Lynko on private networks.
+> 💡 Both devices must be on the same LAN. If Windows asks about the firewall on first launch, allow Lynko on private networks. If the phone is already plugged in with USB debugging enabled and Wi-Fi is unreachable, Lynko falls back to the adb-forwarded link and labels the route as USB. It never runs `adb tcpip`.
 
 ## 🧠 How it works
 
@@ -140,7 +141,7 @@ Type is the system UI stack. The launcher icon keeps the glyph inside the 66 dp 
 
 <details>
 <summary><b>Do I need USB debugging?</b></summary>
-No. Lynko never touches ADB. Pairing is PIN-based over your LAN.
+No. Lynko pairs and runs over Wi-Fi; USB and ADB are not required. If a cable is already attached and USB debugging is enabled, Lynko may use a local adb port forward as a fallback when the Wi-Fi route fails, and shows "USB fallback" in the UI. It never enables ADB over TCP (`adb tcpip`).
 </details>
 
 <details>
@@ -150,7 +151,7 @@ No cloud, no accounts, no telemetry. All traffic stays on your local network.
 
 <details>
 <summary><b>Is the connection encrypted?</b></summary>
-Not yet — video, audio, input and clipboard ride plain WebSocket on your local network, and the 4-digit PIN gates pairing. Use Lynko on networks you trust, and treat public or shared Wi-Fi as off-limits until TLS lands.
+Not yet — video, audio, input and clipboard ride plain WebSocket on your local network, and the 4-digit PIN gates pairing. Use Lynko only on networks you trust, and treat public or shared Wi-Fi as off-limits until TLS lands. Clipboard sync always warns and keeps PC → phone sends explicit; see <a href="docs/clipboard-sync.md">docs/clipboard-sync.md</a> for the full threat model.
 </details>
 
 <details>
@@ -176,6 +177,7 @@ Not planned — Apple's platform doesn't allow screen capture the way Android do
 ## 🙏 Credits
 
 - [LocalSend](https://localsend.org) (Apache-2.0) — Lynko's file transfer flow (manifest → consent → upload → SHA-256 verify) is adapted from LocalSend's v2 receive protocol.
+- [UClip](https://github.com/narasaka/universal-clipboard) (MIT, v0.4.0) — inspired the post-pairing first-copy verification; no UClip code is included. See [docs/clipboard-sync.md](docs/clipboard-sync.md).
 - Built with [Tauri 2](https://tauri.app), [Rust](https://rust-lang.org), [Kotlin](https://kotlinlang.org) and [Android NsdManager](https://developer.android.com/training/connect-devices-wirelessly/nsd).
 
 <div align="center">
